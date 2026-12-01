@@ -28,13 +28,17 @@ Panel {
   // ---------------------------------------------------------------- settings
   readonly property string favSetting: String(setting("favoriteTeams", "inter,milan,juventus,napoli,roma,lazio"))
   readonly property var favIds: favSetting.split(",").map(function (s) { return s.trim().toLowerCase() }).filter(function (s) { return s !== "" })
-  readonly property string leaguesSetting: String(setting("leagues", "soccer/ita.1,soccer/eng.1,soccer/esp.1,soccer/ger.1,soccer/fra.1,soccer/ned.1,soccer/por.1,soccer/uefa.champions,soccer/uefa.europa,soccer/uefa.euro,soccer/uefa.nations,basketball/nba,basketball/euroleague,basketball/lba,hockey/nhl"))
+  readonly property string leaguesSetting: String(setting("leagues", "soccer/ita.1,soccer/eng.1,soccer/esp.1,soccer/ger.1,soccer/fra.1,soccer/ned.1,soccer/por.1,soccer/uefa.champions,soccer/uefa.europa,soccer/uefa.euro,soccer/uefa.nations,basketball/nba,hockey/nhl"))
   readonly property int refreshIntervalSec: Math.min(600, Math.max(30, Number(setting("refreshIntervalSec", 90)) || 90))
 
   // --------------------------------------------------------------------- data
   property var liveMatches: []
+  // Full live count from the payload: `liveMatches` is capped for rendering,
+  // so the "+N" badge and the hero caption would otherwise understate it.
+  property int liveTotal: 0
   property var upcoming: []
   property var results: []
+  property var lastResult: null
   property var news: []
   property var teams: []
   property bool loading: true
@@ -42,6 +46,10 @@ Panel {
 
   property string tab: "live"
   property var selected: null
+  property string summaryFor: ""
+  // A summary requested while another one is in flight is queued here: a
+  // finished match is fetched only once, so without this it stayed blank.
+  property string summaryQueued: ""
   property var summaryStats: []
   property var summaryTimeline: []
   property var summaryLineups: []
@@ -66,8 +74,11 @@ Panel {
   property bool favsDirty: false
 
   readonly property bool hasLive: (root.liveMatches || []).length > 0
+  readonly property bool hasResult: !root.hasLive && root.lastResult !== null
+  // What the bar shows: the live match, or the result that just finished.
+  readonly property var barMatch: root.hasLive ? root.firstLive : (root.hasResult ? root.lastResult : null)
   readonly property var firstLive: root.hasLive ? root.liveMatches[0] : null
-  readonly property int extraLive: root.hasLive ? root.liveMatches.length - 1 : 0
+  readonly property int extraLive: root.hasLive ? Math.max(0, root.liveTotal - 1) : 0
 
   readonly property var leagueNames: ({
     "soccer/ita.1": "Serie A", "soccer/eng.1": "Premier League",
@@ -76,7 +87,6 @@ Panel {
     "soccer/uefa.europa": "Europa League", "soccer/uefa.euro": "Euros",
     "soccer/uefa.nations": "Nations League", "soccer/ned.1": "Eredivisie",
     "soccer/por.1": "Liga Portugal", "basketball/nba": "NBA",
-    "basketball/euroleague": "EuroLeague", "basketball/lba": "LBA Serie A",
     "hockey/nhl": "NHL"
   })
 
@@ -84,24 +94,33 @@ Panel {
 
   readonly property string heroCaption: {
     if (root.loading) return "LOADING…"
-    var n = (root.liveMatches || []).length
+    var n = root.hasLive ? root.liveTotal : 0
     if (n > 0) return n === 1 ? "1 LIVE" : n + " LIVE"
+    if (root.hasResult) return "FULL TIME"
     if (root.errorText !== "") return "OFFLINE"
     return "NO LIVE"
   }
 
   readonly property string tooltipText: {
-    if (!root.hasLive) return "Live Scores — none of your teams are playing"
-    var parts = []
-    for (var i = 0; i < root.liveMatches.length; i++) {
-      var m = root.liveMatches[i]
-      parts.push(m.home.abbr + " " + m.home.score + "–" + m.away.score + " " + m.away.abbr + " (" + liveLabel(m) + ")")
+    if (root.hasLive) {
+      var parts = []
+      for (var i = 0; i < root.liveMatches.length; i++) {
+        var m = root.liveMatches[i]
+        parts.push(m.home.abbr + " " + m.home.score + "–" + m.away.score + " " + m.away.abbr + " (" + liveLabel(m) + ")")
+      }
+      return "Live Scores — " + parts.join(" · ")
     }
-    return "Live Scores — " + parts.join(" · ")
+    if (root.hasResult) {
+      var r = root.lastResult
+      return "Live Scores — " + r.home.abbr + " " + r.home.score + "–" + r.away.score + " " + r.away.abbr + " · finished"
+    }
+    return "Live Scores — none of your teams are playing"
   }
 
   function liveLabel(m) {
     if (!m) return ""
+    // The backend already knows the sport: "67'", "Q3 5:23", "Final".
+    if (m.label) return m.label
     if (m.clock !== "") return m.clock
     return m.detail !== "" ? m.detail : "live"
   }
@@ -202,34 +221,57 @@ Panel {
   onFavSettingChanged: root.refresh()
 
   function refreshSummary() {
-    if (!root.selected || summaryProc.running) return
+    if (!root.selected) return
+    if (summaryProc.running) {
+      root.summaryQueued = String(root.selected.id)
+      return
+    }
     root.summaryLoading = true
+    // Remember which match this summary is for: a late response for a
+    // different match must not paint under the current header.
+    root.summaryFor = String(root.selected.id)
     summaryProc.command = ["python3", root.scriptPath(), "--summary", root.selected.league, root.selected.id]
     summaryProc.running = true
   }
 
   function pickMatch(m) {
+    root.summaryQueued = ""
     root.selected = m
+    root.summaryStats = []
+    root.summaryTimeline = []
+    root.summaryLineups = []
+    root.summaryCommentary = []
     root.refreshSummary()
   }
 
   function onBoardData(data) {
     root.liveMatches = data.live || []
+    root.liveTotal = Number(data.liveTotal !== undefined ? data.liveTotal : (data.live || []).length) || 0
     root.upcoming = data.upcoming || []
     root.results = data.results || []
+    root.lastResult = data.lastResult || null
     root.news = data.news || []
     root.errorText = data.error || ""
     root.loading = false
-    // Keep the live match selected (or the first one) and refresh stats.
+    // Keep the match the user picked (live or finished) and refresh its
+    // stats; otherwise open on the live match, or on the result that just
+    // finished so the panel is never empty when there is something to show.
     var sel = null
     if (root.selected) {
       var want = root.selected.id
-      sel = (root.liveMatches || []).filter(function (m) { return m.id === want })[0] || null
+      var pool = (root.liveMatches || []).concat(root.results || [])
+      sel = pool.filter(function (m) { return m.id === want })[0] || null
     }
-    if (!sel) sel = root.firstLive
+    if (!sel) sel = root.firstLive || root.lastResult || null
+    var changed = !root.selected || (sel && sel.id !== root.selected.id)
     root.selected = sel
     if (!root.scoreArmed && !root.loading) root.scoreArmed = true
-    if (sel && root.tab === "live") root.refreshSummary()
+    // A live match keeps refreshing its stats every poll; a finished one is
+    // fetched once, when it becomes the selection.
+    if (sel && root.tab === "live") {
+      var isLive = (root.liveMatches || []).some(function (m) { return m.id === sel.id })
+      if (changed || isLive) root.refreshSummary()
+    }
   }
 
   // ------------------------------------------------------------ processes
@@ -265,6 +307,8 @@ Panel {
       waitForEnd: true
       onStreamFinished: {
         root.summaryLoading = false
+        // Stale response: the selection changed while it was in flight.
+        if (!root.selected || String(root.selected.id) !== root.summaryFor) return
         try {
           var data = JSON.parse(text || "{}")
           root.summaryStats = data.stats || []
@@ -276,7 +320,15 @@ Panel {
     }
     stderr: StdioCollector {
     }
-    onExited: root.summaryLoading = false
+    onExited: {
+      root.summaryLoading = false
+      // Run the summary that was requested while this one was in flight.
+      if (root.summaryQueued !== "") {
+        var want = root.summaryQueued
+        root.summaryQueued = ""
+        if (root.selected && String(root.selected.id) === want) root.refreshSummary()
+      }
+    }
   }
 
   Process {
@@ -332,7 +384,7 @@ Panel {
   // ------------------------------------------------------------ bar: live
   Item {
     id: liveItem
-    visible: root.hasLive
+    visible: root.hasLive || root.hasResult
     implicitWidth: liveRow.implicitWidth + Style.space(10)
     implicitHeight: Math.max(Style.font.body * 1.5, Style.space(22))
 
@@ -347,7 +399,21 @@ Panel {
       anchors.centerIn: parent
       spacing: Style.space(5)
 
+      // Live: pulsing urgent dot. Finished: a quiet ✓, so a result is never
+      // mistaken for a match still being played.
+      Text {
+        visible: !root.hasLive
+        anchors.verticalCenter: parent.verticalCenter
+        text: "✓"
+        textFormat: Text.PlainText
+        color: root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        font.bold: true
+      }
+
       Rectangle {
+        visible: root.hasLive
         anchors.verticalCenter: parent.verticalCenter
         width: Style.space(7)
         height: width
@@ -359,8 +425,8 @@ Panel {
         anchors.verticalCenter: parent.verticalCenter
         width: Style.font.body * 1.2
         height: width
-        visible: root.firstLive && root.firstLive.home.logo !== ""
-        source: visible ? root.firstLive.home.logo : ""
+        visible: root.barMatch && root.barMatch.home.logo !== ""
+        source: visible ? root.barMatch.home.logo : ""
         fillMode: Image.PreserveAspectFit
         mipmap: true
         cache: true
@@ -370,9 +436,9 @@ Panel {
         id: barScore
         anchors.verticalCenter: parent.verticalCenter
         transformOrigin: Item.Center
-        text: root.firstLive ? root.scoreText(root.firstLive) : ""
+        text: root.barMatch ? root.scoreText(root.barMatch) : ""
         textFormat: Text.PlainText
-        color: root.foreground
+        color: root.hasLive ? root.foreground : root.dim
         font.family: root.fontFamily
         font.pixelSize: Style.font.caption
         font.bold: true
@@ -382,8 +448,8 @@ Panel {
         anchors.verticalCenter: parent.verticalCenter
         width: Style.font.body * 1.2
         height: width
-        visible: root.firstLive && root.firstLive.away.logo !== ""
-        source: visible ? root.firstLive.away.logo : ""
+        visible: root.barMatch && root.barMatch.away.logo !== ""
+        source: visible ? root.barMatch.away.logo : ""
         fillMode: Image.PreserveAspectFit
         mipmap: true
         cache: true
@@ -391,9 +457,9 @@ Panel {
 
       Text {
         anchors.verticalCenter: parent.verticalCenter
-        text: root.firstLive ? root.liveLabel(root.firstLive) : ""
+        text: root.barMatch ? root.liveLabel(root.barMatch) : ""
         textFormat: Text.PlainText
-        color: root.urgent
+        color: root.hasLive ? root.urgent : root.dim
         font.family: root.fontFamily
         font.pixelSize: Style.font.caption
         font.bold: true
@@ -435,7 +501,9 @@ Panel {
   // ------------------------------------------------------- bar: no live
   BarIconButton {
     id: idleButton
-    visible: !root.hasLive
+    // Only when there is neither a live match NOR a finished one: this
+    // button is declared after liveItem and would paint over the result.
+    visible: !root.hasLive && !root.hasResult
     anchors.fill: parent
     bar: root.bar
     text: ""
@@ -592,7 +660,7 @@ Panel {
 
             Text {
               width: parent.width
-              visible: !root.loading && !root.hasLive && root.errorText === ""
+              visible: !root.loading && !root.hasLive && !root.hasResult && root.errorText === ""
               text: "No live match right now. Your teams’ upcoming games are below — open Teams to change them."
               textFormat: Text.PlainText
               wrapMode: Text.WordWrap
@@ -613,7 +681,7 @@ Panel {
             }
 
             Repeater {
-              model: root.hasLive ? root.liveMatches : []
+              model: root.hasLive ? root.liveMatches.slice(0, 10) : []
 
               Column {
                 id: matchBlock
@@ -670,7 +738,7 @@ Panel {
                       anchors.verticalCenter: parent.verticalCenter
                       text: root.liveLabel(matchBlock.modelData)
                       textFormat: Text.PlainText
-                      color: root.urgent
+                      color: matchBlock.modelData.finished ? root.dim : root.urgent
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.body
                       font.bold: true
@@ -699,14 +767,120 @@ Panel {
               }
             }
 
-            // FlashScore-style stats for the selected match.
+            // Finished matches: when nothing is live, the match that just
+            // ended stays here for the rest of the day, marked "Full time".
             Column {
               width: parent.width
-              spacing: Style.space(6)
-              visible: root.hasLive && root.selected !== null
+              spacing: Style.space(8)
+              visible: !root.hasLive && (root.results || []).length > 0
 
               Text {
                 width: parent.width
+                text: "Full time"
+                textFormat: Text.PlainText
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                font.bold: true
+              }
+
+              Repeater {
+                model: (root.results || []).slice(0, 3)
+
+                Column {
+                  id: resultBlock
+                  required property var modelData
+                  width: parent.width
+                  spacing: Style.space(2)
+
+                  Rectangle {
+                    width: parent.width
+                    implicitHeight: resultRow.implicitHeight + Style.space(10)
+                    radius: Style.space(8)
+                    color: root.selected && root.selected.id === resultBlock.modelData.id
+                      ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.14) : "transparent"
+                    border.color: root.selected && root.selected.id === resultBlock.modelData.id
+                      ? root.accent : "transparent"
+
+                    Row {
+                      id: resultRow
+                      anchors.centerIn: parent
+                      spacing: Style.space(6)
+
+                      Image {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Style.font.body * 1.2
+                        height: width
+                        visible: resultBlock.modelData.home.logo !== ""
+                        source: visible ? resultBlock.modelData.home.logo : ""
+                        fillMode: Image.PreserveAspectFit
+                        mipmap: true
+                        cache: true
+                      }
+                      Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: resultBlock.modelData.home.abbr + " " + resultBlock.modelData.home.score + "–" + resultBlock.modelData.away.score + " " + resultBlock.modelData.away.abbr
+                        textFormat: Text.PlainText
+                        color: root.foreground
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.title
+                        font.bold: true
+                      }
+                      Image {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Style.font.body * 1.2
+                        height: width
+                        visible: resultBlock.modelData.away.logo !== ""
+                        source: visible ? resultBlock.modelData.away.logo : ""
+                        fillMode: Image.PreserveAspectFit
+                        mipmap: true
+                        cache: true
+                      }
+                      Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        // A clear "finished" marker, not the urgency colour.
+                        text: "✓ " + root.liveLabel(resultBlock.modelData)
+                        textFormat: Text.PlainText
+                        color: root.dim
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        font.bold: true
+                      }
+                    }
+
+                    MouseArea {
+                      anchors.fill: parent
+                      acceptedButtons: Qt.LeftButton
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.pickMatch(resultBlock.modelData)
+                    }
+                  }
+
+                  Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    text: resultBlock.modelData.leagueName + " · " + resultBlock.modelData.home.name + " – " + resultBlock.modelData.away.name
+                    textFormat: Text.PlainText
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideRight
+                  }
+                }
+              }
+            }
+
+            // Selected match. The links are always reachable; only the data
+            // rows below are gated on the summary having content.
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+              visible: root.selected !== null
+
+              Text {
+                width: parent.width
+                visible: root.summaryLoading || (root.summaryStats || []).length > 0
                 text: "Stats"
                 textFormat: Text.PlainText
                 color: root.foreground
@@ -726,7 +900,7 @@ Panel {
               }
 
               Repeater {
-                model: root.summaryLoading ? [] : root.summaryStats
+                model: root.summaryLoading ? [] : (root.summaryStats || []).slice(0, 20)
 
                 StatRow {
                   required property var modelData
@@ -738,17 +912,21 @@ Panel {
                 }
               }
 
-              // Goal and card timeline.
+              // Goal, card and scoring-play timeline.
               Repeater {
-                model: root.summaryLoading ? [] : root.summaryTimeline
+                model: root.summaryLoading ? [] : (root.summaryTimeline || []).slice(0, 15)
 
                 Text {
                   required property var modelData
                   width: parent.width
-                  text: (modelData.kind === "goal" || modelData.kind === "penalty" ? "⚽ " : modelData.kind === "card" ? "🟨 " : "· ") + modelData.text + (modelData.team !== "" ? " (" + modelData.team + ")" : "")
+                  text: (modelData.kind === "goal" || modelData.kind === "penalty" || modelData.kind === "score" ? "⚽ " : modelData.kind === "card" ? "🟨 " : "· ")
+                        + ((modelData.kind === "score" && modelData.clock !== "") ? modelData.clock + " · " : "")
+                        + modelData.text
+                        + (modelData.team !== "" ? " (" + modelData.team + ")" : "")
+                        + ((modelData.score || "") !== "" ? "  " + modelData.score : "")
                   textFormat: Text.PlainText
                   wrapMode: Text.WordWrap
-                  color: modelData.kind === "goal" || modelData.kind === "penalty" ? root.foreground : root.dim
+                  color: modelData.kind === "goal" || modelData.kind === "penalty" || modelData.kind === "score" ? root.foreground : root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.body
                 }
@@ -777,7 +955,11 @@ Panel {
 
                 Text {
                   width: parent.width
-                  text: "Lineups"
+                  // The backend knows what the group is ("Lineups",
+                  // "Starters", "Forwards"): don't guess from the length.
+                  text: (root.summaryLineups && root.summaryLineups.length > 0
+                         && (root.summaryLineups[0].label || "") !== "")
+                        ? root.summaryLineups[0].label : "Lineups"
                   textFormat: Text.PlainText
                   color: root.foreground
                   font.family: root.fontFamily
@@ -790,13 +972,12 @@ Panel {
                   spacing: Style.space(10)
 
                   Repeater {
-                    model: root.summaryLineups
+                    model: (root.summaryLineups || []).slice(0, 2)
 
                     Column {
                       required property var modelData
                       width: (parent.width - Style.space(10)) / 2
                       spacing: Style.space(2)
-
                       Text {
                         width: parent.width
                         text: modelData.team
@@ -813,7 +994,7 @@ Panel {
                         Text {
                           required property var modelData
                           width: parent.width
-                          text: (modelData.num !== "" ? modelData.num + " " : "") + modelData.name + (modelData.pos !== "" ? " (" + modelData.pos + ")" : "")
+                          text: (modelData.num !== "" ? modelData.num + " " : "") + modelData.name + (modelData.pos !== "" ? " (" + modelData.pos + ")" : "") + ((modelData.stat || "") !== "" ? " · " + modelData.stat : "")
                           textFormat: Text.PlainText
                           color: root.dim
                           font.family: root.fontFamily
@@ -843,7 +1024,7 @@ Panel {
                 }
 
                 Repeater {
-                  model: root.summaryCommentary
+                  model: (root.summaryCommentary || []).slice(0, 15)
 
                   Text {
                     required property var modelData
@@ -920,7 +1101,7 @@ Panel {
             }
 
             Repeater {
-              model: root.upcoming
+              model: root.upcoming.slice(0, 10)
 
               Column {
                 required property var modelData
@@ -960,7 +1141,7 @@ Panel {
             }
 
             Repeater {
-              model: root.results
+              model: root.results.slice(0, 10)
 
               Text {
                 required property var modelData
@@ -992,7 +1173,7 @@ Panel {
             }
 
             Repeater {
-              model: root.news
+              model: root.news.slice(0, 10)
 
               Column {
                 required property var modelData
@@ -1085,7 +1266,7 @@ Panel {
 
             Text {
               width: parent.width
-              text: "Add more: type to search Serie A, Premier, Liga, Bundesliga, Ligue 1, Eredivisie, cups, national teams, NBA, EuroLeague, LBA Serie A and NHL."
+              text: "Add more: type to search Serie A, Premier, Liga, Bundesliga, Ligue 1, Eredivisie, cups, national teams, NBA and NHL."
               textFormat: Text.PlainText
               wrapMode: Text.WordWrap
               color: root.foreground

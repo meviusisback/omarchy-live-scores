@@ -1,0 +1,1170 @@
+{
+ "header": {
+  "competitions": [
+   {
+    "id": "401910064",
+    "date": "2026-12-01T00:30Z",
+    "status": {
+     "type": {
+      "id": "3",
+      "name": "STATUS_FINAL",
+      "state": "post",
+      "completed": true,
+      "description": "Final",
+      "detail": "Final",
+      "shortDetail": "Final"
+     }
+    },
+    "details": null,
+    "competitors": [
+     {
+      "homeAway": "home",
+      "score": "110",
+      "winner": true,
+      "team": {
+       "id": "10",
+       "abbreviation": "HOU",
+       "displayName": "Houston Rockets",
+       "shortDisplayName": null,
+       "logo": null
+      }
+     },
+     {
+      "homeAway": "away",
+      "score": "105",
+      "winner": false,
+      "team": {
+       "id": "13",
+       "abbreviation": "LAL",
+       "displayName": "Los Angeles Lakers",
+       "shortDisplayName": null,
+       "logo": null
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "boxscore": {
+  "teams": [
+   {
+    "homeAway": "away",
+    "statistics": [
+     {
+      "name": "fieldGoalsMade-fieldGoalsAttempted",
+      "displayValue": "38-89",
+      "label": "FG"
+     },
+     {
+      "name": "fieldGoalPct",
+      "displayValue": "43",
+      "abbreviation": "FG%",
+      "label": "Field Goal %"
+     },
+     {
+      "name": "threePointFieldGoalsMade-threePointFieldGoalsAttempted",
+      "displayValue": "15-41",
+      "label": "3PT"
+     },
+     {
+      "name": "threePointFieldGoalPct",
+      "displayValue": "37",
+      "abbreviation": "3P%",
+      "label": "Three Point %"
+     },
+     {
+      "name": "freeThrowsMade-freeThrowsAttempted",
+      "displayValue": "14-15",
+      "label": "FT"
+     },
+     {
+      "name": "freeThrowPct",
+      "displayValue": "93",
+      "abbreviation": "FT%",
+      "label": "Free Throw %"
+     },
+     {
+      "name": "totalRebounds",
+      "displayValue": "41",
+      "abbreviation": "REB",
+      "label": "Rebounds"
+     },
+     {
+      "name": "offensiveRebounds",
+      "displayValue": "13",
+      "abbreviation": "OR",
+      "label": "Offensive Rebounds"
+     },
+     {
+      "name": "defensiveRebounds",
+      "displayValue": "28",
+      "abbreviation": "DR",
+      "label": "Defensive Rebounds"
+     },
+     {
+      "name": "assists",
+      "displayValue": "22",
+      "abbreviation": "AST",
+      "label": "Assists"
+     },
+     {
+      "name": "steals",
+      "displayValue": "8",
+      "abbreviation": "STL",
+      "label": "Steals"
+     },
+     {
+      "name": "blocks",
+      "displayValue": "3",
+      "abbreviation": "BLK",
+      "label": "Blocks"
+     },
+     {
+      "name": "turnovers",
+      "displayValue": "14",
+      "abbreviation": "TO",
+      "label": "Turnovers"
+     },
+     {
+      "name": "teamTurnovers",
+      "displayValue": "0",
+      "abbreviation": "TTO",
+      "label": "Team Turnovers"
+     },
+     {
+      "name": "totalTurnovers",
+      "displayValue": "14",
+      "abbreviation": "ToTO",
+      "label": "Total Turnovers"
+     },
+     {
+      "name": "technicalFouls",
+      "displayValue": "0",
+      "abbreviation": "TECH",
+      "label": "Technical Fouls"
+     },
+     {
+      "name": "totalTechnicalFouls",
+      "displayValue": "0",
+      "abbreviation": "TECH",
+      "label": "Total Technical Fouls"
+     },
+     {
+      "name": "flagrantFouls",
+      "displayValue": "0",
+      "abbreviation": "FLAG",
+      "label": "Flagrant Fouls"
+     },
+     {
+      "name": "turnoverPoints",
+      "displayValue": "16",
+      "abbreviation": "Points Conceded Off Turnovers",
+      "label": "Points Conceded Off Turnovers"
+     },
+     {
+      "name": "fastBreakPoints",
+      "displayValue": "2",
+      "abbreviation": "FBPs",
+      "label": "Fast Break Points"
+     },
+     {
+      "name": "pointsInPaint",
+      "displayValue": "40",
+      "abbreviation": "PIP",
+      "label": "Points in Paint"
+     },
+     {
+      "name": "fouls",
+      "displayValue": "23",
+      "abbreviation": "PF",
+      "label": "Fouls"
+     },
+     {
+      "name": "largestLead",
+      "displayValue": "8",
+      "abbreviation": "LL",
+      "label": "Largest Lead"
+     },
+     {
+      "name": "leadChanges",
+      "displayValue": "7",
+      "abbreviation": "LC",
+      "label": "Lead Changes"
+     },
+     {
+      "name": "leadPercentage",
+      "displayValue": "40",
+      "abbreviation": "LPCT",
+      "label": "Percent Led"
+     }
+    ]
+   },
+   {
+    "homeAway": "home",
+    "statistics": [
+     {
+      "name": "fieldGoalsMade-fieldGoalsAttempted",
+      "displayValue": "40-75",
+      "label": "FG"
+     },
+     {
+      "name": "fieldGoalPct",
+      "displayValue": "53",
+      "abbreviation": "FG%",
+      "label": "Field Goal %"
+     },
+     {
+      "name": "threePointFieldGoalsMade-threePointFieldGoalsAttempted",
+      "displayValue": "12-30",
+      "label": "3PT"
+     },
+     {
+      "name": "threePointFieldGoalPct",
+      "displayValue": "40",
+      "abbreviation": "3P%",
+      "label": "Three Point %"
+     },
+     {
+      "name": "freeThrowsMade-freeThrowsAttempted",
+      "displayValue": "18-23",
+      "label": "FT"
+     },
+     {
+      "name": "freeThrowPct",
+      "displayValue": "78",
+      "abbreviation": "FT%",
+      "label": "Free Throw %"
+     },
+     {
+      "name": "totalRebounds",
+      "displayValue": "35",
+      "abbreviation": "REB",
+      "label": "Rebounds"
+     },
+     {
+      "name": "offensiveRebounds",
+      "displayValue": "7",
+      "abbreviation": "OR",
+      "label": "Offensive Rebounds"
+     },
+     {
+      "name": "defensiveRebounds",
+      "displayValue": "28",
+      "abbreviation": "DR",
+      "label": "Defensive Rebounds"
+     },
+     {
+      "name": "assists",
+      "displayValue": "30",
+      "abbreviation": "AST",
+      "label": "Assists"
+     },
+     {
+      "name": "steals",
+      "displayValue": "7",
+      "abbreviation": "STL",
+      "label": "Steals"
+     },
+     {
+      "name": "blocks",
+      "displayValue": "6",
+      "abbreviation": "BLK",
+      "label": "Blocks"
+     },
+     {
+      "name": "turnovers",
+      "displayValue": "14",
+      "abbreviation": "TO",
+      "label": "Turnovers"
+     },
+     {
+      "name": "teamTurnovers",
+      "displayValue": "0",
+      "abbreviation": "TTO",
+      "label": "Team Turnovers"
+     },
+     {
+      "name": "totalTurnovers",
+      "displayValue": "14",
+      "abbreviation": "ToTO",
+      "label": "Total Turnovers"
+     },
+     {
+      "name": "technicalFouls",
+      "displayValue": "0",
+      "abbreviation": "TECH",
+      "label": "Technical Fouls"
+     },
+     {
+      "name": "totalTechnicalFouls",
+      "displayValue": "0",
+      "abbreviation": "TECH",
+      "label": "Total Technical Fouls"
+     },
+     {
+      "name": "flagrantFouls",
+      "displayValue": "0",
+      "abbreviation": "FLAG",
+      "label": "Flagrant Fouls"
+     },
+     {
+      "name": "turnoverPoints",
+      "displayValue": "21",
+      "abbreviation": "Points Conceded Off Turnovers",
+      "label": "Points Conceded Off Turnovers"
+     },
+     {
+      "name": "fastBreakPoints",
+      "displayValue": "14",
+      "abbreviation": "FBPs",
+      "label": "Fast Break Points"
+     },
+     {
+      "name": "pointsInPaint",
+      "displayValue": "52",
+      "abbreviation": "PIP",
+      "label": "Points in Paint"
+     },
+     {
+      "name": "fouls",
+      "displayValue": "15",
+      "abbreviation": "PF",
+      "label": "Fouls"
+     },
+     {
+      "name": "largestLead",
+      "displayValue": "13",
+      "abbreviation": "LL",
+      "label": "Largest Lead"
+     },
+     {
+      "name": "leadChanges",
+      "displayValue": "7",
+      "abbreviation": "LC",
+      "label": "Lead Changes"
+     },
+     {
+      "name": "leadPercentage",
+      "displayValue": "47",
+      "abbreviation": "LPCT",
+      "label": "Percent Led"
+     }
+    ]
+   }
+  ],
+  "players": [
+   {
+    "team": {
+     "abbreviation": "LAL"
+    },
+    "statistics": [
+     {
+      "keys": [
+       "minutes",
+       "points",
+       "fieldGoalsMade-fieldGoalsAttempted",
+       "threePointFieldGoalsMade-threePointFieldGoalsAttempted",
+       "freeThrowsMade-freeThrowsAttempted",
+       "rebounds",
+       "assists",
+       "turnovers",
+       "steals",
+       "blocks",
+       "offensiveRebounds",
+       "defensiveRebounds",
+       "fouls",
+       "plusMinus"
+      ],
+      "athletes": [
+       {
+        "starter": true,
+        "stats": [
+         "25",
+         "5",
+         "2-6",
+         "1-3",
+         "0-0",
+         "7",
+         "2",
+         "1",
+         "1",
+         "0",
+         "4",
+         "3",
+         "2",
+         "-8"
+        ],
+        "athlete": {
+         "shortName": "J. LaRavia",
+         "jersey": "12",
+         "position": {
+          "name": "Forward",
+          "displayName": "Forward",
+          "abbreviation": "F"
+         }
+        }
+       },
+       {
+        "starter": true,
+        "stats": [
+         "32",
+         "10",
+         "5-8",
+         "0-1",
+         "0-0",
+         "12",
+         "1",
+         "0",
+         "0",
+         "2",
+         "2",
+         "10",
+         "3",
+         "-12"
+        ],
+        "athlete": {
+         "shortName": "W. Kessler",
+         "jersey": "14",
+         "position": {
+          "name": "Center",
+          "displayName": "Center",
+          "abbreviation": "C"
+         }
+        }
+       },
+       {
+        "starter": true,
+        "stats": [
+         "22",
+         "14",
+         "6-8",
+         "2-3",
+         "0-0",
+         "4",
+         "0",
+         "1",
+         "2",
+         "0",
+         "2",
+         "2",
+         "3",
+         "-6"
+        ],
+        "athlete": {
+         "shortName": "M. Thybulle",
+         "jersey": "4",
+         "position": {
+          "name": "Guard",
+          "displayName": "Guard",
+          "abbreviation": "G"
+         }
+        }
+       },
+       {
+        "starter": true,
+        "stats": [
+         "37",
+         "26",
+         "9-26",
+         "2-11",
+         "6-6",
+         "1",
+         "9",
+         "5",
+         "1",
+         "0",
+         "0",
+         "1",
+         "4",
+         "+1"
+        ],
+        "athlete": {
+         "shortName": "L. Doncic",
+         "jersey": "77",
+         "position": {
+          "name": "Guard",
+          "displayName": "Guard",
+          "abbreviation": "G"
+         }
+        }
+       },
+       {
+        "starter": true,
+        "stats": [
+         "40",
+         "18",
+         "6-19",
+         "3-10",
+         "3-3",
+         "0",
+         "4",
+         "1",
+         "0",
+         "0",
+         "0",
+         "0",
+         "1",
+         "-7"
+        ],
+        "athlete": {
+         "shortName": "A. Reaves",
+         "jersey": "15",
+         "position": {
+          "name": "Guard",
+          "displayName": "Guard",
+          "abbreviation": "G"
+         }
+        }
+       },
+       {
+        "starter": false,
+        "stats": [
+         "8",
+         "0",
+         "0-0",
+         "0-0",
+         "0-0",
+         "3",
+         "0",
+         "0",
+         "2",
+         "0",
+         "0",
+         "3",
+         "0",
+         "-2"
+        ],
+        "athlete": {
+         "shortName": "J. Vanderbilt",
+         "jersey": "2",
+         "position": {
+          "name": "Forward",
+          "displayName": "Forward",
+          "abbreviation": "F"
+         }
+        }
+       },
+       {
+        "starter": false,
+        "stats": [
+         "28",
+         "17",
+         "6-8",
+         "5-6",
+         "0-0",
+         "6",
+         "2",
+         "2",
+         "0",
+         "0",
+         "2",
+         "4",
+         "4",
+         "+6"
+        ],
+        "athlete": {
+         "shortName": "S. Mamukelashvili",
+         "jersey": "54",
+         "position": {
+          "name": "Forward",
+          "displayName": "Forward",
+          "abbreviation": "F"
+         }
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "team": {
+     "abbreviation": "HOU"
+    },
+    "statistics": [
+     {
+      "keys": [
+       "minutes",
+       "points",
+       "fieldGoalsMade-fieldGoalsAttempted",
+       "threePointFieldGoalsMade-threePointFieldGoalsAttempted",
+       "freeThrowsMade-freeThrowsAttempted",
+       "rebounds",
+       "assists",
+       "turnovers",
+       "steals",
+       "blocks",
+       "offensiveRebounds",
+       "defensiveRebounds",
+       "fouls",
+       "plusMinus"
+      ],
+      "athletes": [
+       {
+        "starter": true,
+        "stats": [
+         "32",
+         "15",
+         "5-6",
+         "2-2",
+         "3-3",
+         "4",
+         "0",
+         "6",
+         "2",
+         "0",
+         "0",
+         "4",
+         "2",
+         "+5"
+        ],
+        "athlete": {
+         "shortName": "K. Durant",
+         "jersey": "7",
+         "position": {
+          "name": "Forward",
+          "displayName": "Forward",
+          "abbreviation": "F"
+         }
+        }
+       },
+       {
+        "starter": true,
+        "stats": [
+         "36",
+         "18",
+         "6-10",
+         "2-5",
+         "4-4",
+         "11",
+         "2",
+         "0",
+         "1",
+         "0",
+         "2",
+         "9",
+         "1",
+         "+7"
+        ],
+        "athlete": {
+         "shortName": "J. Smith Jr.",
+         "jersey": "10",
+         "position": {
+          "name": "Forward",
+          "displayName": "Forward",
+          "abbreviation": "F"
+         }
+        }
+       },
+       {
+        "starter": true,
+        "stats": [
+         "36",
+         "27",
+         "10-14",
+         "1-3",
+         "6-8",
+         "3",
+         "8",
+         "2",
+         "1",
+         "2",
+         "0",
+         "3",
+         "2",
+         "+9"
+        ],
+        "athlete": {
+         "shortName": "A. Sengun",
+         "jersey": "28",
+         "position": {
+          "name": "Center",
+          "displayName": "Center",
+          "abbreviation": "C"
+         }
+        }
+       },
+       {
+        "starter": true,
+        "stats": [
+         "32",
+         "9",
+         "3-8",
+         "2-6",
+         "1-2",
+         "1",
+         "10",
+         "1",
+         "1",
+         "1",
+         "0",
+         "1",
+         "3",
+         "0"
+        ],
+        "athlete": {
+         "shortName": "F. VanVleet",
+         "jersey": "5",
+         "position": {
+          "name": "Guard",
+          "displayName": "Guard",
+          "abbreviation": "G"
+         }
+        }
+       },
+       {
+        "starter": true,
+        "stats": [
+         "39",
+         "22",
+         "9-13",
+         "2-2",
+         "2-3",
+         "6",
+         "2",
+         "1",
+         "0",
+         "0",
+         "2",
+         "4",
+         "2",
+         "+5"
+        ],
+        "athlete": {
+         "shortName": "A. Thompson",
+         "jersey": "1",
+         "position": {
+          "name": "Guard",
+          "displayName": "Guard",
+          "abbreviation": "G"
+         }
+        }
+       },
+       {
+        "starter": false,
+        "stats": [
+         "14",
+         "2",
+         "1-4",
+         "0-0",
+         "0-0",
+         "4",
+         "2",
+         "1",
+         "0",
+         "1",
+         "1",
+         "3",
+         "1",
+         "-4"
+        ],
+        "athlete": {
+         "shortName": "T. Eason",
+         "jersey": "17",
+         "position": {
+          "name": "Forward",
+          "displayName": "Forward",
+          "abbreviation": "F"
+         }
+        }
+       },
+       {
+        "starter": false,
+        "stats": [
+         "12",
+         "2",
+         "1-1",
+         "0-0",
+         "0-1",
+         "4",
+         "1",
+         "0",
+         "0",
+         "0",
+         "2",
+         "2",
+         "0",
+         "-4"
+        ],
+        "athlete": {
+         "shortName": "C. Capela",
+         "jersey": "30",
+         "position": {
+          "name": "Center",
+          "displayName": "Center",
+          "abbreviation": "C"
+         }
+        }
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "plays": [
+  {
+   "text": "Austin Reaves makes 23-foot three point jumper (Luka Doncic assists)",
+   "awayScore": 3,
+   "homeScore": 0,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "10:10"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Kevin Durant makes 23-foot three point jumper (Alperen Sengun assists)",
+   "awayScore": 3,
+   "homeScore": 3,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "9:50"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Alperen Sengun makes 11-foot two point shot",
+   "awayScore": 3,
+   "homeScore": 5,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "9:18"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Jake LaRavia makes layup",
+   "awayScore": 5,
+   "homeScore": 5,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "8:47"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Walker Kessler makes 1-foot reverse dunk (Luka Doncic assists)",
+   "awayScore": 7,
+   "homeScore": 5,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "8:14"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Kevin Durant makes 6-foot turnaround jump shot",
+   "awayScore": 7,
+   "homeScore": 7,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "7:38"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Matisse Thybulle makes 24-foot three point jumper (Luka Doncic assists)",
+   "awayScore": 10,
+   "homeScore": 7,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "6:49"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Luka Doncic makes 6-foot driving floating jump shot",
+   "awayScore": 12,
+   "homeScore": 7,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "6:15"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Jabari Smith Jr. makes finger roll layup (Alperen Sengun assists)",
+   "awayScore": 12,
+   "homeScore": 9,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "6:01"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Matisse Thybulle makes driving layup (Jake LaRavia assists)",
+   "awayScore": 14,
+   "homeScore": 9,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "5:41"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Kevin Durant makes 28-foot three point jumper (Jabari Smith Jr. assists)",
+   "awayScore": 14,
+   "homeScore": 12,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "5:31"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Walker Kessler makes two point shot",
+   "awayScore": 16,
+   "homeScore": 12,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "5:11"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Alperen Sengun makes driving layup",
+   "awayScore": 16,
+   "homeScore": 14,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "4:59"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Alperen Sengun makes free throw 1 of 1",
+   "awayScore": 16,
+   "homeScore": 15,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "4:59"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Luka Doncic makes 4-foot two point shot",
+   "awayScore": 18,
+   "homeScore": 15,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "4:29"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Reed Sheppard makes 23-foot three point jumper (Alperen Sengun assists)",
+   "awayScore": 18,
+   "homeScore": 18,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "3:30"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Clint Capela makes 1-foot layup (Marcus Smart assists)",
+   "awayScore": 18,
+   "homeScore": 20,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "2:58"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Quentin Grimes makes free throw 2 of 2",
+   "awayScore": 19,
+   "homeScore": 20,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "2:35"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Kevin Durant makes 10-foot pullup jump shot (Clint Capela assists)",
+   "awayScore": 19,
+   "homeScore": 22,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "2:04"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Marcus Smart makes two point shot",
+   "awayScore": 19,
+   "homeScore": 24,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "1:35"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Sandro Mamukelashvili makes 25-foot three point jumper (Quentin Grimes assists)",
+   "awayScore": 22,
+   "homeScore": 24,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "1:26"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Sandro Mamukelashvili makes driving layup (Quentin Grimes assists)",
+   "awayScore": 24,
+   "homeScore": 24,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "52.8"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Luka Doncic makes free throw 1 of 2",
+   "awayScore": 25,
+   "homeScore": 24,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "40.0"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Luka Doncic makes free throw 2 of 2",
+   "awayScore": 26,
+   "homeScore": 24,
+   "period": {
+    "number": 1,
+    "displayValue": "1st Quarter"
+   },
+   "clock": {
+    "displayValue": "40.0"
+   },
+   "scoringPlay": true
+  },
+  {
+   "text": "Quentin Grimes misses driving layup",
+   "awayScore": 102,
+   "homeScore": 110,
+   "period": {
+    "number": 4,
+    "displayValue": "4th Quarter"
+   },
+   "clock": {
+    "displayValue": "5.8"
+   },
+   "scoringPlay": false
+  },
+  {
+   "text": "Sandro Mamukelashvili offensive rebound",
+   "awayScore": 102,
+   "homeScore": 110,
+   "period": {
+    "number": 4,
+    "displayValue": "4th Quarter"
+   },
+   "clock": {
+    "displayValue": "5.8"
+   },
+   "scoringPlay": false
+  },
+  {
+   "text": "End of the 4th Quarter",
+   "awayScore": 105,
+   "homeScore": 110,
+   "period": {
+    "number": 4,
+    "displayValue": "4th Quarter"
+   },
+   "clock": {
+    "displayValue": "0.0"
+   },
+   "scoringPlay": false
+  },
+  {
+   "text": "End of Game",
+   "awayScore": 105,
+   "homeScore": 110,
+   "period": {
+    "number": 4,
+    "displayValue": "4th Quarter"
+   },
+   "clock": {
+    "displayValue": "0.0"
+   },
+   "scoringPlay": false
+  }
+ ]
+}
