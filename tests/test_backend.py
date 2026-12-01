@@ -140,6 +140,26 @@ class TestFinishedResult(unittest.TestCase):
         late["period"] = 2
         self.assertGreater(late["progress"], early["progress"])
 
+    def test_hostile_event_strings_are_bounded(self):
+        # Nothing from the feed reaches a Text element unbounded.
+        event = {"id": "1" * 500, "date": "2026-12-01T19:00Z",
+                 "status": {"displayClock": "9" * 500, "period": 3.0,
+                            "type": {"state": "in", "shortDetail": "y" * 900,
+                                     "detail": "z" * 900}},
+                 "competitions": [{"competitors": [
+                     {"homeAway": "home", "score": "9" * 200,
+                      "team": {"id": "a" * 200, "displayName": "A" * 5000,
+                               "abbreviation": "B" * 300}},
+                     {"homeAway": "away", "score": "1",
+                      "team": {"id": "b", "displayName": "C", "abbreviation": "D"}}]}]}
+        m = fs.normalize_event("soccer/ita.1", event)
+        self.assertLessEqual(len(m["label"]), 40)
+        self.assertLessEqual(len(m["detail"]), 60)
+        self.assertLessEqual(len(m["home"]["name"]), 80)
+        self.assertLessEqual(len(m["home"]["abbr"]), 16)
+        self.assertLessEqual(len(m["home"]["score"]), 12)
+        self.assertLessEqual(len(m["home"]["id"]), 32)
+
     def test_progress_key_orders_soccer_minutes(self):
         m30 = fs.normalize_event("soccer/ita.1", fake_event(clock="30'"))
         m67 = fs.normalize_event("soccer/ita.1", fake_event(clock="67'"))
@@ -640,6 +660,20 @@ class TestSummary(unittest.TestCase):
         self.assertEqual(by_id["98"]["logo"], "https://x/98.png")
         self.assertNotIn("not-a-team", [t.get("id") for t in on_disk])
         self.assertEqual({t["id"]: t for t in on_disk}["99"]["logo"], "")
+
+    def test_cached_team_without_tokens_stays_searchable(self):
+        real_path = fs.teams_cache_path
+        path = "/tmp/live-scores-test-notokens.json"
+        fs.teams_cache_path = lambda: path
+        try:
+            with open(path, "w") as fh:
+                json.dump([{"id": "77", "label": "Como", "league": "soccer/ita.1",
+                            "logo": "https://x/77.png"}], fh)
+            merged = fs.merge_teams_cache(["soccer/ita.1"], [])
+        finally:
+            fs.teams_cache_path = real_path
+        team = {t["id"]: t for t in merged}["77"]
+        self.assertIn("como", team["tokens"])
 
     def test_live_total_reports_the_full_count(self):
         events = [fake_event(str(i), state="in", clock="%d'" % (i % 90))

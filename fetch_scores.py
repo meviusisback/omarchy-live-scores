@@ -432,10 +432,10 @@ def competitor_info(comp):
     logos = team.get("logos") or []
     logo = team.get("logo", "") or (logos[0].get("href", "") if logos else "")
     return {
-        "id": str(team.get("id", "")),
-        "name": team.get("displayName", "?"),
-        "abbr": team.get("abbreviation", "?"),
-        "score": comp.get("score", "0"),
+        "id": str(team.get("id", ""))[:32],
+        "name": str(team.get("displayName", "?"))[:80],
+        "abbr": str(team.get("abbreviation", "?"))[:16],
+        "score": str(comp.get("score", "0"))[:12],
         "logo": logo if str(logo).startswith("https://") else "",
         "winner": bool(comp.get("winner")),
     }
@@ -467,11 +467,11 @@ def normalize_event(league, event):
     match = {
         "id": str(event.get("id", "")),
         "league": league,
-        "leagueName": LEAGUES.get(league, league),
+        "leagueName": str(LEAGUES.get(league, league))[:40],
         "home": competitor_info(home),
         "away": competitor_info(away),
         "state": stype.get("state", ""),  # in = live, pre, post = finished
-        "detail": stype.get("shortDetail") or stype.get("detail") or "",
+        "detail": str(stype.get("shortDetail") or stype.get("detail") or "")[:60],
         "clock": status.get("displayClock", ""),
         "period": status.get("period", 0),
         "date": event.get("date", ""),
@@ -479,7 +479,7 @@ def normalize_event(league, event):
     }
     # Derived fields so the panel never has to know about sports: the bar
     # label ("67'", "Q3 5:23", "FT") and a numeric sort key.
-    match["label"] = match_label(match)
+    match["label"] = str(match_label(match))[:40]
     match["progress"] = progress_key(match)
     match["finished"] = is_finished(match)
     return match
@@ -898,13 +898,20 @@ def safe_team(team):
     if league not in LEAGUES:
         return None
     logo = team.get("logo") if isinstance(team.get("logo"), str) else ""
-    tokens = team.get("tokens") if isinstance(team.get("tokens"), list) else []
+    label = str(team.get("label", "?"))
+    raw_tokens = team.get("tokens") if isinstance(team.get("tokens"), list) else []
+    tokens = sorted({str(t) for t in raw_tokens
+                     if isinstance(t, (str, int, float)) and str(t)})
+    if not tokens:
+        # An older cache entry without tokens must stay searchable: derive
+        # them from the label the same way a fresh catalog entry is built.
+        tokens = [fold(label)] if fold(label) else []
     return {
         "id": str(team.get("id", "")),
-        "label": str(team.get("label", "?")),
+        "label": label,
         "league": league,
         "logo": logo if logo.startswith("https://") else "",
-        "tokens": [str(t) for t in tokens if isinstance(t, (str, int, float))],
+        "tokens": tokens,
     }
 
 
