@@ -40,9 +40,18 @@ LEAGUES = {
     "soccer/ned.1": "Eredivisie",
     "soccer/por.1": "Liga Portugal",
     "basketball/nba": "NBA",
+    "hockey/nhl": "NHL",
+}
+
+# Leagues ESPN used to serve and no longer does: their scoreboard endpoint
+# answers with an empty events list for every date, their standings and team
+# schedules are 404, and espn.com/euroleague itself is gone (checked on
+# 2026-12-01 against 62 days of the current season plus 2025 and 2024). They
+# stay listed here only so a saved setting that still names them can be
+# migrated instead of silently disabling the bar widget.
+RETIRED_LEAGUES = {
     "basketball/euroleague": "EuroLeague",
     "basketball/lba": "LBA Serie A",
-    "hockey/nhl": "NHL",
 }
 
 # ESPN uses /sports/<sport>/<league>: old values without sport
@@ -67,10 +76,28 @@ def league_names(raw_list):
 
 
 def valid_leagues_or_empty(raw_list):
-    """Empty setting = all leagues (default). Written-but-invalid = []."""
+    """Empty setting = all leagues (default). Written-but-invalid = [].
+
+    The exception is a stale setting that named only retired leagues: the user
+    picked real competitions, ESPN dropped them, and returning [] would switch
+    the widget off with nothing to explain it. Fall back to the full list.
+    """
     if str(raw_list or "").strip() == "":
         return list(LEAGUES)
-    return league_names(raw_list)
+    names = league_names(raw_list)
+    if not names and retired_leagues_in(raw_list):
+        return list(LEAGUES)
+    return names
+
+
+def retired_leagues_in(raw_list):
+    """Slugs of leagues the user still has saved that ESPN stopped serving."""
+    out = []
+    for item in str(raw_list or "").replace(";", ",").split(","):
+        slug = item.strip()
+        if slug in RETIRED_LEAGUES and slug not in out:
+            out.append(slug)
+    return out
 
 # Italian aliases for national teams (ESPN names them in English).
 NATIONAL_ALIASES = {
@@ -161,18 +188,156 @@ TEAMS = [
      "tokens": ["marsiglia", "marseille", "om"]},
 ]
 
-# ESPN stats -> FlashScore-style rows (label, ESPN key).
-STAT_ROWS = [
-    ("Possession %", "possessionPct"),
-    ("Total shots", "totalShots"),
-    ("Shots on target", "shotsOnTarget"),
-    ("Corners", "wonCorners"),
-    ("Fouls", "foulsCommitted"),
-    ("Offside", "offsides"),
-    ("Saves", "saves"),
-    ("Yellow cards", "yellowCards"),
-    ("Red cards", "redCards"),
-]
+# ESPN stats -> FlashScore-style rows (label, ESPN key), per sport. Soccer,
+# basketball and hockey expose completely different keys: using the soccer
+# table everywhere is why basketball panels came out empty.
+STAT_ROWS_BY_SPORT = {
+    "soccer": [
+        ("Possession %", "possessionPct"),
+        ("Total shots", "totalShots"),
+        ("Shots on target", "shotsOnTarget"),
+        ("Corners", "wonCorners"),
+        ("Fouls", "foulsCommitted"),
+        ("Offside", "offsides"),
+        ("Saves", "saves"),
+        ("Yellow cards", "yellowCards"),
+        ("Red cards", "redCards"),
+    ],
+    "basketball": [
+        ("Field goals", "fieldGoalsMade-fieldGoalsAttempted"),
+        ("3-pointers", "threePointFieldGoalsMade-threePointFieldGoalsAttempted"),
+        ("Free throws", "freeThrowsMade-freeThrowsAttempted"),
+        ("Rebounds", "totalRebounds"),
+        ("Assists", "assists"),
+        ("Steals", "steals"),
+        ("Blocks", "blocks"),
+        ("Turnovers", "turnovers"),
+        ("Fouls", "fouls"),
+        ("Points in paint", "pointsInPaint"),
+    ],
+    "hockey": [
+        ("Shots", "shotsTotal"),
+        ("Power play goals", "powerPlayGoals"),
+        ("Power play chances", "powerPlayOpportunities"),
+        ("Faceoff %", "faceoffPercent"),
+        ("Hits", "hits"),
+        ("Blocked shots", "blockedShots"),
+        ("Takeaways", "takeaways"),
+        ("Giveaways", "giveaways"),
+        ("Penalty minutes", "penaltyMinutes"),
+    ],
+}
+
+# A finished match stays on screen for the rest of the day, so the window is a
+# full day from kick-off: long enough to survive an evening game watched after
+# midnight, short enough that last week's matchday never shows up.
+RESULT_LINGER = dt.timedelta(hours=24)
+
+# Rough length of a match, used only to decide whether a "post" event really
+# just ended. Over-estimating is harmless; the linger window dominates.
+SPORT_DURATION = {
+    "soccer": dt.timedelta(hours=2),
+    "basketball": dt.timedelta(hours=3),
+    "hockey": dt.timedelta(hours=3),
+}
+
+# "post" alone is not enough: ESPN marks postponed, canceled and suspended
+# events as post too, and they must never be shown as a final result.
+NOT_A_RESULT = {"postponed", "canceled", "cancelled", "suspended",
+                "abandoned", "delayed"}
+
+
+def sport_of(league):
+    return str(league or "").split("/")[0]
+
+
+def parse_iso(value):
+    """ESPN date -> aware UTC datetime, or None when it is not parseable.
+
+    Never raises: one malformed event must not empty the whole payload.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    # "+0000" / "-0500" offsets without a colon.
+    if len(text) > 5 and text[-5] in "+-" and text[-4:].isdigit() and text[-3] != ":":
+        text = text[:-2] + ":" + text[-2:]
+    try:
+        stamp = dt.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=dt.timezone.utc)
+    return stamp.astimezone(dt.timezone.utc)
+
+
+def is_finished(match):
+    if match.get("state") != "post":
+        return False
+    detail = fold(match.get("detail", ""))
+    return not any(word in detail for word in NOT_A_RESULT)
+
+
+def finished_recently(match, now=None):
+    """A final result worth keeping on screen: ended within RESULT_LINGER."""
+    if not is_finished(match):
+        return False
+    started = parse_iso(match.get("date"))
+    if started is None:
+        return True  # unknown clock: still a result, better than nothing
+    now = now or dt.datetime.now(dt.timezone.utc)
+    duration = SPORT_DURATION.get(sport_of(match.get("league")), dt.timedelta(hours=3))
+    return started + duration + RESULT_LINGER >= now
+
+
+def result_sort_key(match):
+    started = parse_iso(match.get("date"))
+    return started or dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+
+
+def progress_key(match):
+    """Numeric progress for sorting live matches.
+
+    Soccer clocks are minutes ("67'"), basketball and hockey clocks are
+    remaining time inside a period ("5:23", "12:04"). Comparing those as
+    strings puts "5:23" ahead of "10:45", so everything becomes one number:
+    period * 10000 + elapsed minutes.
+    """
+    sport = sport_of(match.get("league"))
+    period = int(match.get("period") or 0)
+    if sport == "soccer":
+        digits = "".join(c for c in str(match.get("clock", "")) if c.isdigit())
+        return int(digits) if digits else 0
+    clock = str(match.get("clock", ""))
+    minutes, _, seconds = clock.partition(":")
+    try:
+        remaining = int(minutes) * 60 + (int(seconds[:2]) if seconds[:2].isdigit() else 0)
+    except ValueError:
+        remaining = 0
+    elapsed = max(0, 60 * 60 - remaining) / 60.0  # 60-minute hockey period
+    return period * 10000 + int(elapsed)
+
+
+def match_label(match):
+    """Short status for the bar: "67'", "Q3 5:23", "P2 12:04", "FT", "Final"."""
+    sport = sport_of(match.get("league"))
+    if is_finished(match):
+        return "FT" if sport == "soccer" else "Final"
+    if match.get("state") == "pre":
+        # Not started: the panel shows the date, not a 0-0 clock.
+        return str(match.get("detail", "")) or "Scheduled"
+    period = int(match.get("period") or 0)
+    clock = str(match.get("clock", "")).strip()
+    if sport == "basketball":
+        return "Q{} {}".format(period, clock).strip() if clock else "Q{}".format(period or "?")
+    if sport == "hockey":
+        return "P{} {}".format(period, clock).strip() if clock else "P{}".format(period or "?")
+    if clock:
+        return clock
+    detail = str(match.get("detail", ""))
+    return detail or "live"
 
 
 def fold(text):
@@ -185,7 +350,7 @@ def http_get_json(url, tries=3):
     last = None
     for attempt in range(tries):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "omarchy-live-scores/1.4.0"})
+            req = urllib.request.Request(url, headers={"User-Agent": "omarchy-live-scores/1.5.0"})
             with urllib.request.urlopen(req, timeout=REQ_TIMEOUT) as resp:
                 return json.loads(resp.read().decode("utf-8", "replace"))
         except Exception as exc:
@@ -278,7 +443,7 @@ def normalize_event(league, event):
     away = next((c for c in comps if c.get("homeAway") == "away"), comps[1] if len(comps) > 1 else {})
     status = event.get("status", {})
     stype = status.get("type", {})
-    return {
+    match = {
         "id": str(event.get("id", "")),
         "league": league,
         "leagueName": LEAGUES.get(league, league),
@@ -287,9 +452,16 @@ def normalize_event(league, event):
         "state": stype.get("state", ""),  # in = live, pre, post = finished
         "detail": stype.get("shortDetail") or stype.get("detail") or "",
         "clock": status.get("displayClock", ""),
+        "period": status.get("period", 0),
         "date": event.get("date", ""),
         "espnLink": espn_link(league, event.get("id", "")),
     }
+    # Derived fields so the panel never has to know about sports: the bar
+    # label ("67'", "Q3 5:23", "FT") and a numeric sort key.
+    match["label"] = match_label(match)
+    match["progress"] = progress_key(match)
+    match["finished"] = is_finished(match)
+    return match
 
 
 def fetch_league_board(league, date=None):
@@ -298,10 +470,16 @@ def fetch_league_board(league, date=None):
         url += "?dates=" + date
     try:
         data = http_get_json(url)
-        return league, [normalize_event(league, e) for e in data.get("events", [])]
     except Exception as exc:  # network down: that league is skipped, others stay
         sys.stderr.write("live-scores: {} {}: {}\n".format(league, date or "", exc))
         return league, []
+    events = []
+    for event in data.get("events", []):
+        try:
+            events.append(normalize_event(league, event))
+        except Exception as exc:  # one broken event, not the whole league
+            sys.stderr.write("live-scores: {} bad event: {}\n".format(league, exc))
+    return league, events
 
 
 def fetch_news(league, limit=6):
@@ -324,21 +502,30 @@ def fetch_news(league, limit=6):
         return []
 
 
+def board_jobs(leagues, today=None):
+    """(league, ESPN date or None) pairs to fetch.
+
+    The plain board is ESPN's current matchday; the next three days keep
+    "Upcoming" populated; yesterday keeps a match that ended after midnight
+    findable, so its result does not vanish at 00:00.
+    """
+    today = today or dt.date.today()
+    jobs = [(league, None) for league in leagues]
+    for offset in (1, 2, 3, -1):
+        day = (today + dt.timedelta(days=offset)).strftime("%Y%m%d")
+        jobs.extend((league, day) for league in leagues)
+    return jobs
+
+
 def scoreboard_payload(favorites_raw, leagues_raw):
     favorites = parse_favorites(favorites_raw)
     matchers = favorite_matchers(favorites)
     leagues = valid_leagues_or_empty(leagues_raw)
     if not leagues:
-        return {"live": [], "upcoming": [], "results": [], "news": [],
-                "error": "no-valid-leagues"}
+        return {"live": [], "upcoming": [], "results": [], "lastResult": None,
+                "news": [], "error": "no-valid-leagues"}
 
-    today = dt.date.today()
-    jobs = [(league, None) for league in leagues]
-    # ESPN only shows the current matchday: also look at the next
-    # 3 days so "Upcoming" always has something to show.
-    for offset in (1, 2, 3):
-        day = (today + dt.timedelta(days=offset)).strftime("%Y%m%d")
-        jobs.extend((league, day) for league in leagues)
+    jobs = board_jobs(leagues)
 
     boards = {}
     with futures.ThreadPoolExecutor(max_workers=min(6, len(jobs))) as pool:
@@ -358,16 +545,23 @@ def scoreboard_payload(favorites_raw, leagues_raw):
         for match in boards.get(league, []):
             if favorites and not match_is_favorite(match, matchers):
                 continue
-            if match["state"] == "in":
-                live.append(match)
-            elif match["state"] == "pre":
-                upcoming.append(match)
-            else:
-                results.append(match)
+            # One unparseable event must not take the whole board down.
+            try:
+                if match["state"] == "in":
+                    live.append(match)
+                elif match["state"] == "pre":
+                    upcoming.append(match)
+                elif finished_recently(match):
+                    results.append(match)
+            except Exception as exc:
+                sys.stderr.write("live-scores: skip {}: {}\n".format(match.get("id"), exc))
 
     upcoming.sort(key=lambda m: m["date"])
-    # Live first by minute (most advanced on top).
-    live.sort(key=lambda m: m["clock"], reverse=True)
+    # Live first by progress (soccer minutes, then period + clock). Stable
+    # sort, so within the same progress the board order is kept.
+    live.sort(key=lambda m: m.get("progress", 0), reverse=True)
+    # Newest final first, so the bar shows the match that just ended.
+    results.sort(key=result_sort_key, reverse=True)
 
     # News from the leagues involved (favorites playing or picked),
     # Serie A as fallback.
@@ -385,6 +579,7 @@ def scoreboard_payload(favorites_raw, leagues_raw):
     news = news[:10]
 
     return {"live": live, "upcoming": upcoming[:10], "results": results[:10],
+            "lastResult": results[0] if results else None,
             "news": news, "error": ""}
 
 
@@ -398,17 +593,18 @@ def summary_payload(league, event_id):
     header = (data.get("header", {}).get("competitions") or [{}])[0]
     teams = data.get("boxscore", {}).get("teams", [])
     by_side = {t.get("homeAway"): t for t in teams}
+    sport = sport_of(league)
 
     def stats_for(side):
         return {s.get("name"): s.get("displayValue")
                 for s in by_side.get(side, {}).get("statistics", [])}
 
-    # Only rows that really exist (soccer, basketball and hockey
-    # expose different stats): no empty rows.
+    # Only rows that really exist: soccer, basketball and hockey expose
+    # different keys, so the table is picked per sport.
     home_raw = stats_for("home")
     away_raw = stats_for("away")
     stats = []
-    for label, key in STAT_ROWS:
+    for label, key in STAT_ROWS_BY_SPORT.get(sport, STAT_ROWS_BY_SPORT["soccer"]):
         home, away = home_raw.get(key), away_raw.get(key)
         if home is None and away is None:
             continue
@@ -416,7 +612,7 @@ def summary_payload(league, event_id):
                       "away": away if away is not None else "–"})
 
     timeline = []
-    for det in header.get("details", []):
+    for det in header.get("details") or []:
         clock = (det.get("clock") or {}).get("displayValue", "")
         if det.get("scoringPlay"):
             kind, what = ("penalty" if det.get("penaltyKick") else "goal",
@@ -438,7 +634,31 @@ def summary_payload(league, event_id):
             "team": (det.get("team") or {}).get("abbreviation", ""),
         })
 
-    # Formazioni: 11 titolari per parte (numero, nome, ruolo).
+    plays = data.get("plays", []) or []
+    # Basketball and hockey have no `details`: the scoring plays live in
+    # `plays` (110 of 443 for one NBA game), so the soccer timeline came out
+    # empty. Same shape, newest first, capped like the commentary.
+    if not timeline and plays:
+        for play in plays:
+            if not play.get("scoringPlay"):
+                continue
+            period = (play.get("period") or {}).get("displayValue", "")
+            clock = (play.get("clock") or {}).get("displayValue", "")
+            text = (play.get("text") or "").strip()
+            if not text:
+                continue
+            timeline.append({
+                "clock": "{} {}".format(period, clock).strip(),
+                "text": text[:300],
+                "kind": "score",
+                "team": "",
+                "score": "{}–{}".format(play.get("awayScore", ""), play.get("homeScore", "")),
+            })
+        timeline = timeline[-15:]
+
+    # Formazioni: titolari per parte (numero, nome, ruolo). Soccer ships
+    # `rosters`; basketball and hockey ship the starters in `boxscore.players`
+    # instead, which is why the lineups section never appeared for them.
     lineups = []
     for entry in data.get("rosters", []) or []:
         side = entry.get("homeAway", "")
@@ -457,8 +677,37 @@ def summary_payload(league, event_id):
         lineups.append({"side": side,
                         "team": team.get("abbreviation", ""),
                         "players": players[:11]})
+    if not lineups:
+        for entry in data.get("boxscore", {}).get("players", []) or []:
+            stats_groups = entry.get("statistics") or []
+            if not stats_groups:
+                continue
+            group = stats_groups[0]
+            keys = group.get("keys") or []
+            athletes = group.get("athletes") or []
+            starters = [a for a in athletes if a.get("starter")] or athletes[:5]
+            players = []
+            for a in starters:
+                athlete = a.get("athlete") or {}
+                pos = athlete.get("position") or {}
+                values = a.get("stats") or []
+                stat = ""
+                if sport == "basketball" and "points" in keys:
+                    idx = keys.index("points")
+                    if idx < len(values):
+                        stat = "{} PTS".format(values[idx])
+                players.append({
+                    "num": str(athlete.get("jersey", "")),
+                    "name": athlete.get("shortName") or athlete.get("displayName", "?"),
+                    "pos": pos.get("abbreviation", ""),
+                    "stat": stat,
+                })
+            team = entry.get("team") or {}
+            lineups.append({"side": "", "team": team.get("abbreviation", ""),
+                            "players": players[:5]})
 
-    # Text commentary (play-by-play), most recent first.
+    # Text commentary (play-by-play), most recent first. `commentary` is a
+    # soccer-only key; other sports get the tail of `plays`.
     commentary = []
     for item in data.get("commentary", []) or []:
         text = (item.get("text") or "").strip()
@@ -468,6 +717,17 @@ def summary_payload(league, event_id):
             "clock": ((item.get("time") or {}).get("displayValue") or ""),
             "text": text[:300],
         })
+    if not commentary:
+        for play in plays[-15:]:
+            text = (play.get("text") or "").strip()
+            if not text:
+                continue
+            period = (play.get("period") or {}).get("displayValue", "")
+            clock = (play.get("clock") or {}).get("displayValue", "")
+            commentary.append({
+                "clock": "{} {}".format(period, clock).strip(),
+                "text": text[:300],
+            })
     commentary = commentary[-15:][::-1]
 
     news = [{
