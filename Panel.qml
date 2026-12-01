@@ -1118,9 +1118,12 @@ Panel {
                         // different groups (the shared case is titled once
                         // above). It comes from the payload, so it is a
                         // fixed literal on the backend side.
-                        // The team is always captioned; the group is added
+                        // The team is always captioned unless the payload
+                        // gave none (an entry without an abbreviation would
+                        // otherwise reserve a blank line); the group is added
                         // only when the two sides differ, since a shared one
                         // is already the heading above.
+                        visible: text !== ""
                         text: modelData.team
                               + (((modelData.label || "") !== "" && !root.lineupLabelsShared)
                                  ? " · " + modelData.label : "")
