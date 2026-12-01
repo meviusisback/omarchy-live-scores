@@ -661,7 +661,7 @@ Panel {
             }
 
             Repeater {
-              model: root.hasLive ? root.liveMatches : []
+              model: root.hasLive ? root.liveMatches.slice(0, 10) : []
 
               Column {
                 id: matchBlock
@@ -882,7 +882,7 @@ Panel {
               }
 
               Repeater {
-                model: root.summaryLoading ? [] : root.summaryStats
+                model: root.summaryLoading ? [] : (root.summaryStats || []).slice(0, 20)
 
                 StatRow {
                   required property var modelData
@@ -896,7 +896,7 @@ Panel {
 
               // Goal, card and scoring-play timeline.
               Repeater {
-                model: root.summaryLoading ? [] : root.summaryTimeline
+                model: root.summaryLoading ? [] : (root.summaryTimeline || []).slice(0, 15)
 
                 Text {
                   required property var modelData
@@ -953,7 +953,7 @@ Panel {
                   spacing: Style.space(10)
 
                   Repeater {
-                    model: root.summaryLineups
+                    model: (root.summaryLineups || []).slice(0, 2)
 
                     Column {
                       required property var modelData
@@ -1005,7 +1005,7 @@ Panel {
                 }
 
                 Repeater {
-                  model: root.summaryCommentary
+                  model: (root.summaryCommentary || []).slice(0, 15)
 
                   Text {
                     required property var modelData
@@ -1082,7 +1082,7 @@ Panel {
             }
 
             Repeater {
-              model: root.upcoming
+              model: root.upcoming.slice(0, 10)
 
               Column {
                 required property var modelData
@@ -1122,7 +1122,7 @@ Panel {
             }
 
             Repeater {
-              model: root.results
+              model: root.results.slice(0, 10)
 
               Text {
                 required property var modelData
@@ -1154,7 +1154,7 @@ Panel {
             }
 
             Repeater {
-              model: root.news
+              model: root.news.slice(0, 10)
 
               Column {
                 required property var modelData
