@@ -30,6 +30,10 @@ Panel {
   readonly property var favIds: favSetting.split(",").map(function (s) { return s.trim().toLowerCase() }).filter(function (s) { return s !== "" })
   readonly property string leaguesSetting: String(setting("leagues", "soccer/ita.1,soccer/eng.1,soccer/esp.1,soccer/ger.1,soccer/fra.1,soccer/ned.1,soccer/por.1,soccer/uefa.champions,soccer/uefa.europa,soccer/uefa.euro,soccer/uefa.nations,basketball/nba,hockey/nhl"))
   readonly property int refreshIntervalSec: Math.min(600, Math.max(30, Number(setting("refreshIntervalSec", 90)) || 90))
+  // Results the user dismissed with a right click. Persisted so the dismissed
+  // FT does not come back on the next poll or after a shell restart.
+  readonly property string dismissedSetting: String(setting("dismissedResults", ""))
+  readonly property var dismissedIds: dismissedSetting.split(",").map(function (s) { return s.trim() }).filter(function (s) { return s !== "" })
 
   // --------------------------------------------------------------------- data
   property var liveMatches: []
@@ -75,6 +79,11 @@ Panel {
 
   readonly property bool hasLive: (root.liveMatches || []).length > 0
   readonly property bool hasResult: !root.hasLive && root.lastResult !== null
+  // Results still worth showing: the dismissed ones disappear from the panel
+  // too, not just from the bar.
+  readonly property var visibleResults: (root.results || []).filter(function (m) {
+    return m && root.dismissedIds.indexOf(String(m.id)) === -1
+  })
   // What the bar shows: the live match, or the result that just finished.
   readonly property var barMatch: root.hasLive ? root.firstLive : (root.hasResult ? root.lastResult : null)
   readonly property var firstLive: root.hasLive ? root.liveMatches[0] : null
@@ -112,7 +121,7 @@ Panel {
     }
     if (root.hasResult) {
       var r = root.lastResult
-      return "Live Scores — " + r.home.abbr + " " + r.home.score + "–" + r.away.score + " " + r.away.abbr + " · finished"
+      return "Live Scores — " + r.home.abbr + " " + r.home.score + "–" + r.away.score + " " + r.away.abbr + " · finished (right-click to dismiss)"
     }
     return "Live Scores — none of your teams are playing"
   }
@@ -188,6 +197,25 @@ Panel {
       root.bar.shell.updateEntryInline(root.moduleName, entry)
   }
 
+  // A result the user right-clicked away is not shown again.
+  function usableResult(result) {
+    if (!result || !result.id) return null
+    return root.dismissedIds.indexOf(String(result.id)) === -1 ? result : null
+  }
+
+  function dismissResult() {
+    if (!root.hasResult || !root.lastResult) return
+    var id = String(root.lastResult.id)
+    if (root.dismissedIds.indexOf(id) !== -1) return
+    var ids = root.dismissedIds.concat([id])
+    // Keep the setting small: a handful of ids is plenty, and an unbounded
+    // list would grow with every match ever dismissed.
+    if (ids.length > 20) ids = ids.slice(ids.length - 20)
+    root.persistSetting("dismissedResults", ids.join(","))
+    root.selected = null
+    root.refresh()
+  }
+
   function saveFavs() {
     root.persistSetting("favoriteTeams", root.pendingFavs.join(","))
     root.favsDirty = false
@@ -249,7 +277,7 @@ Panel {
     root.liveTotal = Number(data.liveTotal !== undefined ? data.liveTotal : (data.live || []).length) || 0
     root.upcoming = data.upcoming || []
     root.results = data.results || []
-    root.lastResult = data.lastResult || null
+    root.lastResult = root.usableResult(data.lastResult)
     root.news = data.news || []
     root.errorText = data.error || ""
     root.loading = false
@@ -379,6 +407,13 @@ Panel {
       root.searchText = q
       return String(root.searchHits.length)
     }
+    // Same action as a right click on the bar, so it can be driven without a
+    // pointer (and verified headlessly).
+    function dismiss(): string {
+      if (!root.hasResult) return "no-result"
+      root.dismissResult()
+      return "ok"
+    }
   }
 
   // ------------------------------------------------------------ bar: live
@@ -390,8 +425,11 @@ Panel {
 
     function triggerPress(button) {
       if (root.bar) root.bar.hideTooltip(liveItem)
-      if (button === Qt.RightButton) root.refresh()
-      else root.toggle()
+      if (button !== Qt.RightButton) { root.toggle(); return }
+      // Right click: refresh while a match is live, dismiss a finished result
+      // so it stops occupying the bar.
+      if (root.hasLive) root.refresh()
+      else root.dismissResult()
     }
 
     Row {
@@ -772,7 +810,7 @@ Panel {
             Column {
               width: parent.width
               spacing: Style.space(8)
-              visible: !root.hasLive && (root.results || []).length > 0
+              visible: !root.hasLive && (root.visibleResults || []).length > 0
 
               Text {
                 width: parent.width
@@ -785,7 +823,7 @@ Panel {
               }
 
               Repeater {
-                model: (root.results || []).slice(0, 3)
+                model: (root.visibleResults || []).slice(0, 3)
 
                 Column {
                   id: resultBlock
@@ -1131,7 +1169,7 @@ Panel {
             // Past results (favorites only).
             Text {
               width: parent.width
-              visible: (root.results || []).length > 0
+              visible: (root.visibleResults || []).length > 0
               text: "Results"
               textFormat: Text.PlainText
               color: root.foreground
@@ -1141,7 +1179,7 @@ Panel {
             }
 
             Repeater {
-              model: root.results.slice(0, 10)
+              model: root.visibleResults.slice(0, 10)
 
               Text {
                 required property var modelData

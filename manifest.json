@@ -3,11 +3,11 @@
   "schemaVersion": 1,
   "id": "meviusisback.live-scores",
   "name": "Live Scores",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "author": "meviusisback",
   "license": "MIT",
   "repository": "https://github.com/meviusisback/omarchy-live-scores",
-  "description": "Live scores of your favorite teams in the Omarchy bar: logos, score and live clock, FlashScore-style stats in the panel, upcoming matches, results, news. When nothing is live, the match that just finished stays on the bar for the rest of the day marked as finished.",
+  "description": "Live scores of your favorite teams in the Omarchy bar: logos, score and live clock, FlashScore-style stats in the panel, upcoming matches, results, news. When nothing is live, the match that just finished stays on the bar for the rest of the day marked as finished; right-click it to dismiss.",
   "kinds": [
     "bar-widget"
   ],
@@ -22,7 +22,8 @@
     "defaults": {
       "favoriteTeams": "inter,milan,juventus,napoli,roma,lazio",
       "leagues": "soccer/ita.1,soccer/eng.1,soccer/esp.1,soccer/ger.1,soccer/fra.1,soccer/ned.1,soccer/por.1,soccer/uefa.champions,soccer/uefa.europa,soccer/uefa.euro,soccer/uefa.nations,basketball/nba,hockey/nhl",
-      "refreshIntervalSec": 90
+      "refreshIntervalSec": 90,
+      "dismissedResults": ""
     },
     "schema": [
       {
@@ -47,6 +48,13 @@
         "max": 600,
         "step": 15,
         "defaultValue": 90
+      },
+      {
+        "key": "dismissedResults",
+        "type": "string",
+        "label": "Dismissed results",
+        "defaultValue": "",
+        "description": "Matches whose finished result you dismissed with a right click on the bar, comma separated ESPN event ids. Managed by the widget; clear it to show those results again."
       }
     ]
   }
