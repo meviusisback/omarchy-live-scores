@@ -122,6 +122,14 @@ class TestFinishedResult(unittest.TestCase):
                                                   date="2026-11-30T23:30Z"))
         self.assertTrue(fs.finished_recently(overnight, self.NOW))
 
+    def test_undated_event_is_not_kept_forever(self):
+        # Without a date nothing can age it out: it would pin a match on the
+        # bar indefinitely.
+        for missing in ("", None, "????"):
+            m = {"state": "post", "detail": "FT", "date": missing,
+                 "league": "soccer/ita.1"}
+            self.assertFalse(fs.finished_recently(m, self.NOW))
+
     def test_finished_recently_drops_old_matchdays(self):
         old = fs.normalize_event("soccer/uefa.champions",
                                  fake_event(state="post", detail="FT",
@@ -165,6 +173,21 @@ class TestFinishedResult(unittest.TestCase):
         m67 = fs.normalize_event("soccer/ita.1", fake_event(clock="67'"))
         self.assertGreater(m67["progress"], m30["progress"])
 
+    def test_overtime_labels(self):
+        nba_ot = {"league": "basketball/nba", "period": 5, "clock": "5:00",
+                  "state": "in", "detail": ""}
+        self.assertEqual(fs.match_label(nba_ot), "OT 5:00")
+        nhl_ot = {"league": "hockey/nhl", "period": 4, "clock": "2:10",
+                  "state": "in", "detail": ""}
+        self.assertEqual(fs.match_label(nhl_ot), "OT 2:10")
+        nba_ot2 = {"league": "basketball/nba", "period": 6, "clock": "4:00",
+                   "state": "in", "detail": ""}
+        self.assertEqual(fs.match_label(nba_ot2), "OT2 4:00")
+        # No period yet: never "Q0".
+        self.assertNotIn("Q0", fs.match_label({"league": "basketball/nba",
+                                               "period": 0, "clock": "5:23",
+                                               "state": "in", "detail": ""}))
+
     def test_match_label_per_sport(self):
         soccer = fs.normalize_event("soccer/ita.1", fake_event(clock="67'"))
         self.assertEqual(soccer["label"], "67'")
@@ -195,6 +218,7 @@ class TestPayloadResults(unittest.TestCase):
     def setUp(self):
         self.real = fs.http_get_json
         self.real_news = fs.fetch_news
+        # Injected everywhere a date matters: the suite must not age.
         self.now = dt.datetime(2026, 12, 1, 21, 0, tzinfo=dt.timezone.utc)
         fs.fetch_news = lambda league, limit=5: []
 
@@ -206,19 +230,36 @@ class TestPayloadResults(unittest.TestCase):
         board = {"events": [
             # Stale matchday: the bug (Champions games from a week ago).
             fake_event("old", state="post", detail="FT", date="2026-11-25T20:00Z"),
+            fake_event("newer", state="post", detail="FT", date="2026-12-01T21:05Z"),
             fake_event("new", state="post", detail="FT", date="2026-12-01T19:45Z"),
             fake_event("live", state="in", clock="67'", date="2026-12-01T19:00Z"),
         ]}
         fs.http_get_json = lambda url: board
-        out = fs.scoreboard_payload("inter", "soccer/ita.1")
-        self.assertEqual([m["id"] for m in out["results"]], ["new"])
-        self.assertEqual(out["lastResult"]["id"], "new")
+        # The clock is injected: a hardcoded date would make this test fail
+        # by itself a day after it was written.
+        out = fs.scoreboard_payload("inter", "soccer/ita.1", now=self.now)
+        self.assertEqual([m["id"] for m in out["results"]], ["newer", "new"])
+        self.assertEqual(out["lastResult"]["id"], "newer")
         self.assertTrue(out["results"][0]["finished"])
         self.assertEqual(out["live"][0]["id"], "live")
 
+    def test_results_newest_first_and_tie_broken_stably(self):
+        # Two 20:45 kick-offs: the order must not depend on league order.
+        board = {"events": [
+            fake_event("aaa", state="post", detail="FT", date="2026-12-01T19:45Z"),
+            fake_event("bbb", state="post", detail="FT", date="2026-12-01T19:45Z"),
+            fake_event("zzz", state="post", detail="FT", date="2026-12-01T17:00Z"),
+        ]}
+        fs.http_get_json = lambda url: board
+        out = fs.scoreboard_payload("", "soccer/ita.1", now=self.now)
+        # Same kick-off: the id breaks the tie, so the pick does not follow
+        # the order the leagues happen to be fetched in.
+        self.assertEqual([m["id"] for m in out["results"]], ["bbb", "aaa", "zzz"])
+        self.assertEqual(out["lastResult"]["id"], "bbb")
+
     def test_no_result_gives_null_last_result(self):
         fs.http_get_json = lambda url: {"events": []}
-        out = fs.scoreboard_payload("inter", "soccer/ita.1")
+        out = fs.scoreboard_payload("inter", "soccer/ita.1", now=self.now)
         self.assertEqual(out["results"], [])
         self.assertIsNone(out["lastResult"])
 
@@ -235,7 +276,7 @@ class TestPayloadResults(unittest.TestCase):
         board = {"events": [fake_event("p", state="post", detail="Postponed",
                                        date="2026-12-01T19:45Z")]}
         fs.http_get_json = lambda url: board
-        out = fs.scoreboard_payload("inter", "soccer/ita.1")
+        out = fs.scoreboard_payload("inter", "soccer/ita.1", now=self.now)
         self.assertEqual(out["results"], [])
         self.assertIsNone(out["lastResult"])
 
@@ -243,22 +284,20 @@ class TestPayloadResults(unittest.TestCase):
         broken = fake_event("bad", state="in", clock="12'", date="????")
         good = fake_event("good", state="in", clock="34'", date="2026-12-01T19:00Z")
         fs.http_get_json = lambda url: {"events": [broken, good]}
-        out = fs.scoreboard_payload("inter", "soccer/ita.1")
+        out = fs.scoreboard_payload("inter", "soccer/ita.1", now=self.now)
         self.assertEqual(sorted(m["id"] for m in out["live"]), ["bad", "good"])
 
     def test_live_sorted_by_progress_not_clock_string(self):
-        # Same period: "9:00" has more time left than "12:00"? No — in the
-        # clock text "12:00" < "9:00", so descending text order puts "9:00"
-        # (earlier in the quarter) on top. Progress must put "9:00" first.
+        # Within the same quarter, "2:00" remaining is later than "9:00"
+        # remaining, but sorts after it as text: progress must fix that.
         early = fake_event("early", state="in", clock="9:00", detail="3rd Quarter",
                            date="2026-12-01T19:00Z")
-        late = fake_event("late", state="in", clock="12:00".replace("12:00", "2:00"),
-                          detail="3rd Quarter", date="2026-12-01T19:00Z")
+        late = fake_event("late", state="in", clock="2:00", detail="3rd Quarter",
+                          date="2026-12-01T19:00Z")
         for e in (early, late):
             e["status"]["period"] = 3
         fs.http_get_json = lambda url: {"events": [early, late]}
-        out = fs.scoreboard_payload("", "basketball/nba")
-        # 12:00 remaining is EARLIER than 9:00 remaining, so "late" (2:00) leads.
+        out = fs.scoreboard_payload("", "basketball/nba", now=self.now)
         self.assertEqual([m["id"] for m in out["live"]], ["late", "early"])
 
     def test_live_sorted_across_periods(self):
@@ -269,8 +308,34 @@ class TestPayloadResults(unittest.TestCase):
         for e, period in ((q2, 2), (q4, 4)):
             e["status"]["period"] = period
         fs.http_get_json = lambda url: {"events": [q2, q4]}
-        out = fs.scoreboard_payload("", "basketball/nba")
+        out = fs.scoreboard_payload("", "basketball/nba", now=self.now)
         self.assertEqual([m["id"] for m in out["live"]], ["q4", "q2"])
+
+    def test_soccer_stoppage_time_orders_after_the_base_minute(self):
+        first_half = fake_event("fh", state="in", clock="45'+2'", detail="1st Half",
+                                date="2026-12-01T19:00Z")
+        second_half = fake_event("sh", state="in", clock="67'", detail="2nd Half",
+                                 date="2026-12-01T19:00Z")
+        fs.http_get_json = lambda url: {"events": [first_half, second_half]}
+        out = fs.scoreboard_payload("", "soccer/ita.1", now=self.now)
+        # 45'+2' used to become 452 and outrank 67'.
+        self.assertEqual([m["id"] for m in out["live"]], ["sh", "fh"])
+
+    def test_soccer_late_match_outranks_an_early_basketball_one(self):
+        soccer = fake_event("soccer", state="in", clock="89'", detail="2nd Half",
+                            date="2026-12-01T19:00Z")
+        nba = fake_event("nba", state="in", clock="11:30", detail="1st Quarter",
+                         date="2026-12-01T19:00Z")
+        nba["status"]["period"] = 1
+
+        def board(url):
+            # The mock serves each league its own event, or the same match
+            # would be counted once per league.
+            return {"events": [nba] if "/basketball/" in url else [soccer]}
+
+        fs.http_get_json = board
+        out = fs.scoreboard_payload("", "soccer/ita.1,basketball/nba", now=self.now)
+        self.assertEqual([m["id"] for m in out["live"]], ["soccer", "nba"])
 
 
 class TestMatching(unittest.TestCase):
@@ -373,7 +438,10 @@ class TestSummary(unittest.TestCase):
                                          "displayName": "Mario Rossi"},
                              "position": {"abbreviation": "G"}}]},
                 {"homeAway": "away", "team": {"abbreviation": "JUV"},
-                 "roster": []}],
+                 "roster": [{"starter": True, "jersey": "10",
+                             "athlete": {"shortName": "A. Bianchi",
+                                         "displayName": "Anna Bianchi"},
+                             "position": {"abbreviation": "A"}}]}],
             "commentary": [
                 {"time": {"displayValue": "65'"},
                  "text": "Tizio scores!"},
@@ -414,11 +482,21 @@ class TestSummary(unittest.TestCase):
         self.assertIn("Rebounds", labels)
         self.assertFalse([s for s in out["stats"] if s["label"] == "Possession %"])
         self.assertGreater(len(out["stats"]), 5)
-        # Lineups come from boxscore.players: five starters per side.
+        # Lineups come from boxscore.players: the FIVE STARTERS per side, in
+        # payload order, not simply the first five names in the list.
         self.assertEqual(len(out["lineups"]), 2)
+        names = {l["team"]: [p["name"] for p in l["players"]] for l in out["lineups"]}
+        self.assertEqual(names["LAL"], ["J. LaRavia", "W. Kessler", "M. Thybulle",
+                                        "L. Doncic", "A. Reaves"])
+        self.assertEqual(names["HOU"], ["K. Durant", "J. Smith Jr.", "A. Sengun",
+                                        "F. VanVleet", "A. Thompson"])
+        # Bench players are in the fixture and must not appear.
+        everything = [n for v in names.values() for n in v]
+        self.assertNotIn("J. Vanderbilt", everything)
+        self.assertNotIn("M. Smart", everything)
         for lineup in out["lineups"]:
-            self.assertEqual(len(lineup["players"]), 5)
             self.assertTrue(all(p["stat"].endswith("PTS") for p in lineup["players"]))
+            self.assertEqual(lineup["label"], "Starters")
         # Timeline comes from the scoring plays, capped, newest last.
         self.assertGreater(len(out["timeline"]), 0)
         # 24 scoring plays in the fixture: the cap must bite, or an NBA game
@@ -429,6 +507,69 @@ class TestSummary(unittest.TestCase):
         # Commentary falls back to the plays.
         self.assertGreater(len(out["commentary"]), 0)
         self.assertLessEqual(len(out["commentary"]), 15)
+
+    def test_scoring_play_score_is_home_first(self):
+        # The bar and the result rows read home–away; the timeline must too.
+        fixture = load_fixture("nba_summary.json")
+        real = fs.http_get_json
+        fs.http_get_json = lambda url: fixture
+        try:
+            out = fs.summary_payload("basketball/nba", "401910064")
+        finally:
+            fs.http_get_json = real
+        # The fixture carries a partial game, so compare orientation only:
+        # the left number must be the home side's running score.
+        plays = [p for p in fixture["plays"] if p.get("scoringPlay")]
+        last = out["timeline"][-1]["score"]
+        self.assertEqual(last, "{}–{}".format(plays[-1]["homeScore"],
+                                              plays[-1]["awayScore"]))
+
+    def test_commentary_does_not_repeat_the_timeline(self):
+        fixture = load_fixture("nba_summary.json")
+        real = fs.http_get_json
+        fs.http_get_json = lambda url: fixture
+        try:
+            out = fs.summary_payload("basketball/nba", "401910064")
+        finally:
+            fs.http_get_json = real
+        timeline = set(t["text"] for t in out["timeline"])
+        commentary = set(c["text"] for c in out["commentary"])
+        self.assertEqual(timeline & commentary, set())
+        self.assertGreater(len(out["commentary"]), 0)
+
+    def test_lineup_label_says_what_the_group_is(self):
+        real = fs.http_get_json
+        fixture = load_fixture("nba_summary.json")
+        fs.http_get_json = lambda url: fixture
+        try:
+            nba = fs.summary_payload("basketball/nba", "401910064")
+        finally:
+            fs.http_get_json = real
+        self.assertEqual({l["label"] for l in nba["lineups"]}, {"Starters"})
+
+    def test_hockey_groups_are_not_called_starters(self):
+        # NHL ships forwards/defence/goalies with no starter flag: calling
+        # the first five "Starters" is a lie the panel would show.
+        groups = [
+            {"team": {"abbreviation": "OTT"}, "statistics": [{
+                "keys": ["timeOnIce"], "athletes": [
+                    {"starter": False, "athlete": {"shortName": "F%d" % i},
+                     "stats": ["1:00"]} for i in range(3)]}]},
+            {"team": {"abbreviation": "OTT"}, "statistics": [{
+                "keys": ["timeOnIce"], "athletes": [
+                    {"starter": False, "athlete": {"shortName": "D%d" % i},
+                     "stats": ["1:00"]} for i in range(2)]}]},
+        ]
+        real = fs.http_get_json
+        fs.http_get_json = lambda url: {"header": {"competitions": [{"id": "9"}]},
+                                        "boxscore": {"teams": [], "players": groups}}
+        try:
+            out = fs.summary_payload("hockey/nhl", "9")
+        finally:
+            fs.http_get_json = real
+        labels = [l["label"] for l in out["lineups"]]
+        self.assertNotIn("Starters", labels)
+        self.assertEqual(labels, ["Forwards", "Defence"])
 
     def test_stat_keys_exist_in_the_real_basketball_payload(self):
         """Guard against ESPN renaming keys: a stale table yields an empty panel."""
@@ -471,6 +612,16 @@ class TestSummary(unittest.TestCase):
             self.assertIsInstance(fs.match_label(m), str)
         self.assertEqual(fs.period_number({"period": "3"}), 3)
         self.assertEqual(fs.period_number({"period": True}), 0)
+
+    def test_huge_period_int_does_not_overflow(self):
+        # float(10**400) raises; the int itself is fine.
+        self.assertIsInstance(fs.period_number({"period": 10 ** 400}), int)
+        self.assertEqual(fs.period_number({"period": 10 ** 400}), 10 ** 400)
+
+    def test_unhashable_cached_league_is_skipped(self):
+        # A list/dict league in the cache file must be dropped, not raise.
+        self.assertIsNone(fs.safe_team({"league": ["soccer/ita.1"], "id": "1"}))
+        self.assertIsNone(fs.safe_team({"league": {"a": 1}, "id": "1"}))
 
     def test_float_period_is_accepted(self):
         # ESPN ships 3.0 in some payloads: it is the third period, not zero.
@@ -661,6 +812,20 @@ class TestSummary(unittest.TestCase):
         self.assertNotIn("not-a-team", [t.get("id") for t in on_disk])
         self.assertEqual({t["id"]: t for t in on_disk}["99"]["logo"], "")
 
+    def test_cached_entry_with_bad_league_does_not_abort_the_catalog(self):
+        real_path = fs.teams_cache_path
+        path = "/tmp/live-scores-test-badleague.json"
+        fs.teams_cache_path = lambda: path
+        try:
+            with open(path, "w") as fh:
+                json.dump([{"id": "1", "label": "X", "league": ["soccer/ita.1"]},
+                           {"id": "2", "label": "Ok", "league": "soccer/ita.1",
+                            "logo": "https://x/2.png"}], fh)
+            merged = fs.merge_teams_cache(["soccer/ita.1"], [])
+        finally:
+            fs.teams_cache_path = real_path
+        self.assertEqual([t["id"] for t in merged], ["2"])
+
     def test_cached_team_without_tokens_stays_searchable(self):
         real_path = fs.teams_cache_path
         path = "/tmp/live-scores-test-notokens.json"
@@ -690,6 +855,68 @@ class TestSummary(unittest.TestCase):
         self.assertEqual(len(out["live"]), 10)
         # The badge must say 40 live, not 10.
         self.assertEqual(out["liveTotal"], 40)
+
+    def test_empty_roster_does_not_hide_the_other_side(self):
+        # An empty roster entry used to take one of the two lineup slots and
+        # drop a real team.
+        real = fs.http_get_json
+        fs.http_get_json = lambda url: {
+            "header": {"competitions": [{"id": "9"}]},
+            "boxscore": {"teams": []},
+            "rosters": [
+                {"homeAway": "home", "team": {"abbreviation": "INT"}, "roster": []},
+                {"homeAway": "home", "team": {"abbreviation": "INT"},
+                 "roster": [{"starter": True, "jersey": "1",
+                             "athlete": {"shortName": "M. Rossi"},
+                             "position": {"abbreviation": "G"}}]},
+                {"homeAway": "away", "team": {"abbreviation": "JUV"},
+                 "roster": [{"starter": True, "jersey": "10",
+                             "athlete": {"shortName": "A. Bianchi"},
+                             "position": {"abbreviation": "A"}}]}],
+        }
+        try:
+            out = fs.summary_payload("soccer/ita.1", "9")
+        finally:
+            fs.http_get_json = real
+        self.assertEqual([l["team"] for l in out["lineups"]], ["INT", "JUV"])
+
+    def test_corrupt_boxscore_teams_do_not_blank_the_summary(self):
+        real = fs.http_get_json
+        base = load_fixture("nba_summary.json")
+        for broken in ({"nope": 1}, "x", 7, None):
+            fixture = load_fixture("nba_summary.json")
+            fixture["boxscore"]["teams"][0]["statistics"] = broken
+            fs.http_get_json = lambda url, p=fixture: p
+            try:
+                out = fs.summary_payload("basketball/nba", "401910064")
+            finally:
+                fs.http_get_json = real
+            self.assertIsInstance(out["stats"], list)
+            self.assertGreater(len(out["lineups"]), 0)
+        # Unhashable homeAway must be skipped, not raise.
+        fixture = load_fixture("nba_summary.json")
+        fixture["boxscore"]["teams"][0]["homeAway"] = ["home"]
+        fs.http_get_json = lambda url: fixture
+        try:
+            out = fs.summary_payload("basketball/nba", "401910064")
+        finally:
+            fs.http_get_json = real
+        self.assertGreater(len(out["lineups"]), 0)
+
+    def test_null_news_fields_render_empty_not_none(self):
+        real = fs.http_get_json
+        fixture = load_fixture("nba_summary.json")
+        fixture["news"] = {"articles": [
+            {"headline": None, "description": None, "links": None,
+             "published": None}]}
+        fs.http_get_json = lambda url: fixture
+        try:
+            out = fs.summary_payload("basketball/nba", "401910064")
+        finally:
+            fs.http_get_json = real
+        article = out["news"][0]
+        self.assertNotIn("None", (article["headline"], article["published"],
+                                  article["description"], article["link"]))
 
     def test_teams_payload(self):
         real = fs.http_get_json

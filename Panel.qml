@@ -47,6 +47,9 @@ Panel {
   property string tab: "live"
   property var selected: null
   property string summaryFor: ""
+  // A summary requested while another one is in flight is queued here: a
+  // finished match is fetched only once, so without this it stayed blank.
+  property string summaryQueued: ""
   property var summaryStats: []
   property var summaryTimeline: []
   property var summaryLineups: []
@@ -218,7 +221,11 @@ Panel {
   onFavSettingChanged: root.refresh()
 
   function refreshSummary() {
-    if (!root.selected || summaryProc.running) return
+    if (!root.selected) return
+    if (summaryProc.running) {
+      root.summaryQueued = String(root.selected.id)
+      return
+    }
     root.summaryLoading = true
     // Remember which match this summary is for: a late response for a
     // different match must not paint under the current header.
@@ -228,6 +235,7 @@ Panel {
   }
 
   function pickMatch(m) {
+    root.summaryQueued = ""
     root.selected = m
     root.summaryStats = []
     root.summaryTimeline = []
@@ -312,7 +320,15 @@ Panel {
     }
     stderr: StdioCollector {
     }
-    onExited: root.summaryLoading = false
+    onExited: {
+      root.summaryLoading = false
+      // Run the summary that was requested while this one was in flight.
+      if (root.summaryQueued !== "") {
+        var want = root.summaryQueued
+        root.summaryQueued = ""
+        if (root.selected && String(root.selected.id) === want) root.refreshSummary()
+      }
+    }
   }
 
   Process {
@@ -855,18 +871,16 @@ Panel {
               }
             }
 
-            // FlashScore-style stats for the selected match (live or finished).
+            // Selected match. The links are always reachable; only the data
+            // rows below are gated on the summary having content.
             Column {
               width: parent.width
               spacing: Style.space(6)
-              visible: root.selected !== null && (root.summaryLoading
-                       || (root.summaryStats || []).length > 0
-                       || (root.summaryTimeline || []).length > 0
-                       || (root.summaryLineups || []).length > 0
-                       || (root.summaryCommentary || []).length > 0)
+              visible: root.selected !== null
 
               Text {
                 width: parent.width
+                visible: root.summaryLoading || (root.summaryStats || []).length > 0
                 text: "Stats"
                 textFormat: Text.PlainText
                 color: root.foreground
@@ -941,10 +955,11 @@ Panel {
 
                 Text {
                   width: parent.width
-                  // Soccer shows eleven starters, basketball and hockey five.
+                  // The backend knows what the group is ("Lineups",
+                  // "Starters", "Forwards"): don't guess from the length.
                   text: (root.summaryLineups && root.summaryLineups.length > 0
-                         && (root.summaryLineups[0].players || []).length > 0
-                         && root.summaryLineups[0].players.length <= 5) ? "Starters" : "Lineups"
+                         && (root.summaryLineups[0].label || "") !== "")
+                        ? root.summaryLineups[0].label : "Lineups"
                   textFormat: Text.PlainText
                   color: root.foreground
                   font.family: root.fontFamily

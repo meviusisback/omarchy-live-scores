@@ -19,6 +19,7 @@ import concurrent.futures as futures
 import datetime as dt
 import json
 import os
+import re
 import sys
 import time
 import unicodedata
@@ -241,6 +242,14 @@ SPORT_DURATION = {
     "hockey": dt.timedelta(hours=3),
 }
 
+# "45'+2'" -> base 45, added 2. Used to order live soccer matches.
+REGULATION_PERIODS = {"basketball": 4, "hockey": 3}
+
+# Scale for progress_key: "fraction of the match played" times this.
+PERIOD_UNITS = 1000
+
+SOCCER_CLOCK = re.compile(r"^\s*(\d+)\s*'(?:\s*\+\s*(\d+))?")
+
 # "post" alone is not enough: ESPN marks postponed, canceled and suspended
 # events as post too, and they must never be shown as a final result.
 NOT_A_RESULT = {"postponed", "canceled", "cancelled", "suspended",
@@ -281,12 +290,19 @@ def is_finished(match):
 
 
 def finished_recently(match, now=None):
-    """A final result worth keeping on screen: ended within RESULT_LINGER."""
+    """A final result worth keeping on screen.
+
+    The window runs from kick-off: the match itself plus RESULT_LINGER, so a
+    game that started 23 h ago is gone by tomorrow while an evening kick-off
+    is still there the next morning.
+    """
     if not is_finished(match):
         return False
     started = parse_iso(match.get("date"))
     if started is None:
-        return True  # unknown clock: still a result, better than nothing
+        # An undated event can never age out, so it must not be kept: it
+        # would pin an arbitrary match on the bar forever.
+        return False
     now = now or dt.datetime.now(dt.timezone.utc)
     duration = SPORT_DURATION.get(sport_of(match.get("league")), dt.timedelta(hours=3))
     return started + duration + RESULT_LINGER >= now
@@ -306,11 +322,15 @@ def period_number(match):
         return 0
     if isinstance(value, (int, float)):
         # 3.0 is the third period; 3.5 or NaN is not a period at all.
+        # Compare against the int directly: float(10**400) would overflow.
         try:
             whole = int(value)
-        except (ValueError, OverflowError):
+        except (ValueError, OverflowError, TypeError):
             return 0
-        return whole if float(value) == whole and whole > 0 else 0
+        if isinstance(value, float):
+            if value != whole or not value == value:  # NaN, inf, fraction
+                return 0
+        return whole if whole > 0 else 0
     try:
         text = str(value).strip()
         return int(text) if text.isdigit() else 0
@@ -319,26 +339,37 @@ def period_number(match):
 
 
 def progress_key(match):
-    """Numeric progress for sorting live matches.
+    """How far a live match has come, on one scale for every sport.
 
-    Soccer clocks are minutes ("67'"), basketball and hockey clocks are
-    remaining time inside a period ("5:23", "12:04"). Comparing those as
-    strings puts "5:23" ahead of "10:45", so everything becomes one number:
-    period * 10000 + elapsed minutes.
+    The bar shows the most advanced live match, so a Q1 tip-off must not
+    outrank a soccer match at 89'. Both become "fraction of the match played"
+    scaled to PERIOD_UNITS, with the raw unit as a tiebreak inside a period.
     """
     sport = sport_of(match.get("league"))
     period = period_number(match)
     if sport == "soccer":
-        digits = "".join(c for c in str(match.get("clock", "")) if c.isdigit())
-        return int(digits) if digits else 0
+        # ESPN writes stoppage time as "45'+2'": taking every digit makes it
+        # 452, which would outrank a second-half "67'".
+        found = SOCCER_CLOCK.match(str(match.get("clock", "")))
+        if not found:
+            return 0
+        base = int(found.group(1))
+        added = int(found.group(2) or 0)
+        played = min(1.0, (base + added) / 90.0)
+        return int(played * PERIOD_UNITS) * 100 + min(added, 99)
     clock = str(match.get("clock", ""))
     minutes, _, seconds = clock.partition(":")
     try:
         remaining = int(minutes) * 60 + (int(seconds[:2]) if seconds[:2].isdigit() else 0)
     except ValueError:
         remaining = 0
-    elapsed = max(0, 60 * 60 - remaining) / 60.0  # 60-minute hockey period
-    return period * 10000 + int(elapsed)
+    regulation = REGULATION_PERIODS.get(sport, 4)
+    period_len = 60 * 60 if sport == "hockey" else 12 * 60
+    # How far into the match: completed periods plus the current one.
+    played_seconds = max(0, period - 1) * period_len + max(0, period_len - remaining)
+    total_seconds = regulation * period_len
+    played = min(1.0, played_seconds / total_seconds) if total_seconds else 0.0
+    return int(played * PERIOD_UNITS) * 100 + period
 
 
 def match_label(match):
@@ -351,10 +382,21 @@ def match_label(match):
         return str(match.get("detail", "")) or "Scheduled"
     period = period_number(match)
     clock = str(match.get("clock", "")).strip()
+    regulation = REGULATION_PERIODS.get(sport, 0)
     if sport == "basketball":
-        return "Q{} {}".format(period, clock).strip() if clock else "Q{}".format(period or "?")
+        if regulation and period > regulation:
+            over = "OT" if period == regulation + 1 else "OT{}".format(period - regulation)
+            return "{} {}".format(over, clock).strip()
+        if not period:
+            return clock or "live"
+        return "Q{} {}".format(period, clock).strip() if clock else "Q{}".format(period)
     if sport == "hockey":
-        return "P{} {}".format(period, clock).strip() if clock else "P{}".format(period or "?")
+        if regulation and period > regulation:
+            over = "OT" if period == regulation + 1 else "OT{}".format(period - regulation)
+            return "{} {}".format(over, clock).strip()
+        if not period:
+            return clock or "live"
+        return "P{} {}".format(period, clock).strip() if clock else "P{}".format(period)
     if clock:
         return clock
     detail = str(match.get("detail", ""))
@@ -538,7 +580,9 @@ def board_jobs(leagues, today=None):
     return jobs
 
 
-def scoreboard_payload(favorites_raw, leagues_raw):
+def scoreboard_payload(favorites_raw, leagues_raw, now=None):
+    """`now` is injectable so tests never depend on the wall clock."""
+    now = now or dt.datetime.now(dt.timezone.utc)
     favorites = parse_favorites(favorites_raw)
     matchers = favorite_matchers(favorites)
     leagues = valid_leagues_or_empty(leagues_raw)
@@ -572,7 +616,7 @@ def scoreboard_payload(favorites_raw, leagues_raw):
                     live.append(match)
                 elif match["state"] == "pre":
                     upcoming.append(match)
-                elif finished_recently(match):
+                elif finished_recently(match, now):
                     results.append(match)
             except Exception as exc:
                 sys.stderr.write("live-scores: skip {}: {}\n".format(match.get("id"), exc))
@@ -582,7 +626,9 @@ def scoreboard_payload(favorites_raw, leagues_raw):
     # sort, so within the same progress the board order is kept.
     live.sort(key=lambda m: m.get("progress", 0), reverse=True)
     # Newest final first, so the bar shows the match that just ended.
-    results.sort(key=result_sort_key, reverse=True)
+    # Newest first; ties on kick-off (20:45 games are the norm) break on the
+    # id so "the last match" is stable between polls.
+    results.sort(key=lambda m: (result_sort_key(m), m.get("id", "")), reverse=True)
 
     # News from the leagues involved (favorites playing or picked),
     # Serie A as fallback.
@@ -630,13 +676,15 @@ def summary_payload(league, event_id):
     # "no detail for that section", never take the whole summary down.
     header = box(data.get("header")).get("competitions") or [{}]
     header = box(header[0] if isinstance(header, list) and header else {})
-    teams = [t for t in list_of(data.get("boxscore"), "teams") if isinstance(t, dict)]
-    by_side = {t.get("homeAway"): t for t in teams}
+    teams = [t for t in list_of(data.get("boxscore"), "teams")
+             if isinstance(t, dict) and isinstance(t.get("homeAway"), str)]
+    by_side = {t["homeAway"]: t for t in teams}
     sport = sport_of(league)
 
     def stats_for(side):
         return {s.get("name"): s.get("displayValue")
-                for s in by_side.get(side, {}).get("statistics", [])}
+                for s in list_of(by_side.get(side) or {}, "statistics")
+                if isinstance(s, dict)}
 
     # Only rows that really exist: soccer, basketball and hockey expose
     # different keys, so the table is picked per sport.
@@ -696,7 +744,7 @@ def summary_payload(league, event_id):
                 "text": text[:300],
                 "kind": "score",
                 "team": "",
-                "score": "{}–{}".format(play.get("awayScore", ""), play.get("homeScore", ""))[:20],
+                "score": "{}–{}".format(play.get("homeScore", ""), play.get("awayScore", ""))[:20],
             })
         timeline = timeline[-15:]
 
@@ -724,8 +772,12 @@ def summary_payload(league, event_id):
                 "name": athlete.get("shortName") or athlete.get("displayName", "?"),
                 "pos": pos.get("abbreviation", ""),
             })
+        if not players:
+            # An empty roster must not consume one of the two slots and hide
+            # the other side of the match.
+            continue
         team = box(entry.get("team"))
-        lineups.append({"side": str(side)[:16],
+        lineups.append({"side": str(side)[:16], "label": "Lineups",
                         "team": str(team.get("abbreviation", ""))[:16],
                         "players": players[:11]})
         if len(lineups) >= 2:
@@ -739,6 +791,8 @@ def summary_payload(league, event_id):
             if not stats_groups:
                 continue
             group = stats_groups[0]
+            if not (list_of(group, "athletes") or list_of(group, "keys")):
+                continue
             keys = list_of(group, "keys")
             athletes = [a for a in list_of(group, "athletes") if isinstance(a, dict)]
             starters = [a for a in athletes if a.get("starter")] or athletes[:5]
@@ -758,8 +812,20 @@ def summary_payload(league, event_id):
                     "pos": pos.get("abbreviation", ""),
                     "stat": stat,
                 })
+            if not players:
+                continue
             team = box(entry.get("team"))
-            lineups.append({"side": "", "team": str(team.get("abbreviation", ""))[:16],
+            # NHL `boxscore.players` has four groups (forwards, defence,
+            # goalies) and marks no starter: this is the first line, not a
+            # starting five. `label` tells the panel what it is looking at.
+            if sport == "hockey":
+                group_label = "Forwards" if not lineups else "Defence"
+            elif sport == "basketball":
+                group_label = "Starters"
+            else:
+                group_label = "Starters"
+            lineups.append({"side": "", "label": group_label,
+                            "team": str(team.get("abbreviation", ""))[:16],
                             "players": players[:5]})
             if len(lineups) >= 2:
                 break
@@ -778,7 +844,11 @@ def summary_payload(league, event_id):
             "text": text[:300],
         })
     if not commentary:
-        for play in plays[-15:]:
+        # Non-blocking plays only: the scoring plays are already the timeline,
+        # and printing them twice in two adjacent sections reads as a bug.
+        for play in plays:
+            if play.get("scoringPlay"):
+                continue
             text = str(play.get("text") or "").strip()
             if not text:
                 continue
@@ -788,13 +858,14 @@ def summary_payload(league, event_id):
                 "clock": "{} {}".format(period, clock)[:30].strip(),
                 "text": text[:300],
             })
+        commentary = commentary[-15:]
     commentary = commentary[-15:][::-1]
 
     news = [{
-        "headline": str(a.get("headline", ""))[:300],
-        "description": str(a.get("description", "") or "")[:180],
-        "link": str(box(box(a.get("links")).get("web")).get("href", "")),
-        "published": str(a.get("published", "")),
+        "headline": str(a.get("headline") or "")[:300],
+        "description": str(a.get("description") or "")[:180],
+        "link": str(box(box(a.get("links")).get("web")).get("href") or ""),
+        "published": str(a.get("published") or ""),
         "league": "",
     } for a in list_of(box(data.get("news")), "articles")[:5] if isinstance(a, dict)]
 
@@ -895,7 +966,7 @@ def safe_team(team):
     if not isinstance(team, dict):
         return None
     league = team.get("league")
-    if league not in LEAGUES:
+    if not isinstance(league, str) or league not in LEAGUES:
         return None
     logo = team.get("logo") if isinstance(team.get("logo"), str) else ""
     label = str(team.get("label", "?"))
