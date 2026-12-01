@@ -793,9 +793,18 @@ def summary_payload(league, event_id):
             stats_groups = [g for g in list_of(entry, "statistics") if isinstance(g, dict)]
             if not stats_groups:
                 continue
-            group = stats_groups[0]
-            if not (list_of(group, "athletes") or list_of(group, "keys")):
+            # Basketball has one group per team; hockey splits each team into
+            # forwards / defenses / goalies, and the group carries its own
+            # name. statistics[0] used to be taken for every team, which
+            # labelled the SECOND TEAM's forwards as "Defence".
+            groups = [g for g in stats_groups
+                      if list_of(g, "athletes") or list_of(g, "keys")]
+            if sport == "hockey":
+                groups = [g for g in groups
+                          if fold(g.get("name") or "") == "forwards"] or groups
+            if not groups:
                 continue
+            group = groups[0]
             keys = list_of(group, "keys")
             athletes = [a for a in list_of(group, "athletes") if isinstance(a, dict)]
             starters = [a for a in athletes if a.get("starter")] or athletes[:5]
@@ -818,11 +827,12 @@ def summary_payload(league, event_id):
             if not players:
                 continue
             team = box(entry.get("team"))
-            # NHL `boxscore.players` has four groups (forwards, defence,
-            # goalies) and marks no starter: this is the first line, not a
-            # starting five. `label` tells the panel what it is looking at.
-            if sport == "hockey":
-                group_label = "Forwards" if not lineups else "Defence"
+            # The label comes from the group itself when ESPN names it, so the
+            # panel can never caption one team's forwards as another's defence.
+            # Hockey marks no starters: this is the first line, not a five.
+            given = fold(group.get("name") or group.get("displayName") or "")
+            if given in ("forwards", "defenses", "defence", "goalies"):
+                group_label = str(group.get("name") or "").capitalize()
             elif sport == "basketball":
                 group_label = "Starters"
             else:

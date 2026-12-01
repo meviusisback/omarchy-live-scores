@@ -2,28 +2,28 @@
 
 # Live Scores
 
-**Live scores of your favorite teams in the Omarchy bar — logos, score and clock at a glance, the last result kept until you dismiss it, FlashScore-style stats, fixtures and news in the panel.**
+**Live scores of your favorite teams in the Omarchy bar — logos, score and clock at a glance, the last result kept on the bar for about a day, until you dismiss it, FlashScore-style stats, fixtures and news in the panel.**
 
 [![License: MIT](https://img.shields.io/github/license/meviusisback/omarchy-live-scores)](LICENSE)
 ![Version](https://img.shields.io/badge/version-1.6.0-blue)
 ![Linux](https://img.shields.io/badge/linux-supported-1793d1)
 
-![Live Scores panel: live match with stats, timeline and lineups](preview.png)
-![Live Scores feature overview](live-scores-infographic.png)
+![Live Scores panel: a finished match kept on the bar, with its full-time stats](preview.png)
+![Live Scores feature card](live-scores-infographic.png)
 
 </div>
 
 ## Why
 
-Following your teams shouldn't mean keeping a browser tab open. Live Scores puts the current score in the bar — logos, score and clock at a glance, pulsing when a goal goes in — and the full match story one click away in the panel: stats, timeline, lineups or starters, commentary, upcoming fixtures, results and news. When nothing is live but a match just ended, the bar keeps that result all day with a ✓ and `FT`, so you never have to reopen a browser to check how it went. With neither, the bar quietly shows a ball ``; the settings sit behind `4` and the Teams tab.
+Following your teams shouldn't mean keeping a browser tab open. Live Scores puts the current score in the bar — logos, score and clock at a glance, pulsing when a goal goes in — and the full match story one click away in the panel: stats, timeline, lineups or starters, commentary, upcoming fixtures, results and news. When nothing is live but a match just ended, the bar keeps that result for about a day with a ✓ and `FT` (soccer) or `Final` (basketball, hockey), so you never have to reopen a browser to check how it went. With neither, the bar quietly shows a ball ``; your favorite teams sit behind `4` and the Teams tab, and the other settings live in the widget's `shell.json` entry.
 
 ## Features
 
 - **In the bar** — while a favorite is playing: team logos, score and clock (`INT 2–1 FIO 67'`, `LAL 98–101 BOS Q3 5:23`). The score **pulses** when it changes, in any sport.
 - **Result stays on the bar** — when no match is live, the most recent final stays visible with a ✓ and `FT` / `Final` in the dim colour until a day has passed since it ended (the window is kick-off + match length + 24 h), so an evening game is still there the next morning. The panel opens on it with its full stats. **Right-click the result to dismiss it** when you have seen enough.
-- **Live tab** — score with logos, FlashScore-style stats per sport (soccer: possession, shots, corners, cards; basketball: field goals, rebounds, assists, turnovers; hockey: shots, power play, faceoffs), scoring timeline, and textual play-by-play in English, as provided by ESPN. Lineups follow the sport: **11 starters per side** in soccer, the **starting five with their points** in basketball, and the first **forwards and defence** lines in hockey (ESPN marks no starters there). Works the same for a finished match.
+- **Live tab** — score with logos, FlashScore-style stats per sport (soccer: possession, shots, corners, cards; basketball: field goals, rebounds, assists, turnovers; hockey: shots, power play, faceoffs), scoring timeline, and textual play-by-play in English, as provided by ESPN. Lineups follow the sport: **11 starters per side** in soccer, the **starting five with their points** in basketball, and that side's **forwards line** in hockey, labelled from the group ESPN ships (it marks no starters there). Works the same for a finished match.
 - **Upcoming tab** — only your favorites' matches (3 days ahead), plus a **Results** section limited to the finals still inside the window above and not dismissed.
-- **News tab** — news from your teams' leagues; click to open.
+- **News tab** — league news for the competitions your teams play in (Serie A when no team league can be resolved); click to open.
 - **Teams tab** — **search as you type** (2+ letters) across every configured league, with logo: press ＋ to follow, ✕ to remove, then Save. National teams are included (search "italia"); the search matches team names and their short tokens, while free words (e.g. `como`) and raw ESPN ids are accepted in the `favoriteTeams` setting.
 - **Open on FlashScore** (opens the FlashScore site) and **Gamecast ESPN** (opens the exact match) buttons for full details.
 
@@ -43,7 +43,7 @@ omarchy-shell shell rescanPlugins
 ## Usage
 
 - Click the bar icon to open the panel: keys `1–4` switch tabs, `R` refreshes.
-- Right-click the icon to refresh immediately while a match is live; right-click a finished result to dismiss it — it stops showing on the bar and in the Results list. The widget remembers the last 20 dismissals; clearing `dismissedResults` brings them back.
+- Right-click the icon to refresh immediately while a match is live; right-click a finished result to dismiss it — it stops showing on the bar and in the Results list. The widget remembers the last 20 dismissals (an older one can come back after 20 further dismissals); clearing `dismissedResults` brings them back.
 - To follow a team: open the **Teams** tab, type 2+ letters, press ＋ on the team, then **Save**.
 
 ## Requirements
@@ -54,22 +54,22 @@ omarchy-shell shell rescanPlugins
 
 ## Configuration
 
-Settings live in the panel, equivalently in `shell.json`:
+Your favorite teams are edited in the panel's Teams tab; every setting is stored in the widget's `shell.json` entry, where the rest can also be edited:
 
 | Key | Example |
 |---|---|
 | `favoriteTeams` | `inter,milan,juventus,napoli,roma` (or ESPN ids: `103,118`) |
 | `leagues` | `soccer/ita.1,soccer/eng.1,…,basketball/nba,hockey/nhl` |
 | `refreshIntervalSec` | `90` (30–600) |
-| `dismissedResults` | ESPN event ids you dismissed with a right click, e.g. `401875019`; the widget keeps the last 20, clear it to show them again |
+| `dismissedResults` | ESPN event ids you dismissed with a right click, e.g. `401875019`; the widget keeps the last 20, clear it to show them again (an evicted one can reappear) |
 
 Search covers every team in the leagues above: all of Serie A, 30 NBA, 32 NHL, national teams and more.
 
 ## How it works
 
-A stdlib-only fetcher (`fetch_scores.py`) polls the ESPN public API (`site.api.espn.com`, **no key needed**) covering soccer (Serie A, Premier League, LaLiga, Bundesliga, Ligue 1, Eredivisie, Liga Portugal, Champions League, Europa League, Euros, Nations League with national teams), basketball (NBA) and hockey (NHL) — but not the lower divisions, which is the gap vs the full FlashScore database. Competition coverage is limited to those leagues: the plugin only accepts the slugs it ships, so a competition outside that list (the EuroCup, domestic basketball leagues other than the NBA, the lower divisions, the World Cup) is not covered at all — supporting one takes a code change. EuroLeague and the Italian LBA (`basketball/euroleague`, `basketball/lba`) were listed until 1.5.0 and have been removed: ESPN stopped publishing their scoreboards (empty for every date, standings and team pages 404), so the widget showed nothing for a team you could pick in the Teams tab. A saved setting that still names them falls back to the full league list. The "FlashScore-style stats" are the official match data presented the FlashScore way; the panel's **Open on FlashScore** button opens the FlashScore site (`flashscore.it`) — the ESPN button opens the exact match. `Panel.qml` renders bar and panel from the fetched JSON.
+A stdlib-only fetcher (`fetch_scores.py`) polls the ESPN public API (`site.api.espn.com`, **no key needed**) covering soccer (Serie A, Premier League, LaLiga, Bundesliga, Ligue 1, Eredivisie, Liga Portugal, Champions League, Europa League, Euros, Nations League with national teams), basketball (NBA) and hockey (NHL) — but not the lower divisions, which is the gap vs the full FlashScore database. Competition coverage is limited to those leagues: the plugin only accepts the slugs it ships, so a competition outside that list (the EuroCup, domestic basketball leagues other than the NBA, the lower divisions, the World Cup) is not covered at all — supporting one takes a code change. EuroLeague and the Italian LBA (`basketball/euroleague`, `basketball/lba`) were listed until 1.5.0 and have been removed: ESPN stopped publishing their scoreboards (empty for every date, while standings and team pages return empty or error responses), so the widget showed nothing for a team you could pick in the Teams tab. A saved setting that names only those removed leagues falls back to the full league list; in a mixed setting they are silently dropped. The "FlashScore-style stats" are the official match data presented the FlashScore way; the panel's **Open on FlashScore** button opens the FlashScore site (`flashscore.it`) — the ESPN button opens the exact match. `Panel.qml` renders bar and panel from the fetched JSON.
 
-Verify with `PYTHONPATH=. python3 tests/test_backend.py` — 82 tests, fixtures only, no network. Probe the fetcher directly:
+Verify with `PYTHONPATH=. python3 tests/test_backend.py` — 83 tests, fixtures only, no network. Probe the fetcher directly:
 
 ```bash
 python3 fetch_scores.py --favorites "inter,milan" --leagues "soccer/ita.1" | head -c 600
@@ -82,7 +82,7 @@ python3 fetch_scores.py --teams | head -c 300
 omarchy plugin remove meviusisback.live-scores --yes
 ```
 
-That is the only command needed: it disables the widget (`setPluginEnabled … false`), rescans the shell and deletes `~/.config/omarchy/plugins/meviusisback.live-scores`. Your settings stay in `shell.json` unless you remove the entry from the bar layout yourself.
+That is the only command needed: it disables the widget (`setPluginEnabled … false`), deletes `~/.config/omarchy/plugins/meviusisback.live-scores` (a copy installed without `.git` is moved to a hidden `.bak` folder instead) and then rescans the shell. Removing the plugin also removes its bar-layout entry, so the settings stored there — favorites, leagues, dismissed results — go with it: copy that entry out of `shell.json` first if you want to restore them later.
 
 ## License
 

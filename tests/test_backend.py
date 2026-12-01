@@ -572,28 +572,61 @@ class TestSummary(unittest.TestCase):
         self.assertEqual({l["label"] for l in nba["lineups"]}, {"Starters"})
 
     def test_hockey_groups_are_not_called_starters(self):
-        # NHL ships forwards/defence/goalies with no starter flag: calling
-        # the first five "Starters" is a lie the panel would show.
-        groups = [
-            {"team": {"abbreviation": "OTT"}, "statistics": [{
-                "keys": ["timeOnIce"], "athletes": [
-                    {"starter": False, "athlete": {"shortName": "F%d" % i},
-                     "stats": ["1:00"]} for i in range(3)]}]},
-            {"team": {"abbreviation": "OTT"}, "statistics": [{
-                "keys": ["timeOnIce"], "athletes": [
-                    {"starter": False, "athlete": {"shortName": "D%d" % i},
-                     "stats": ["1:00"]} for i in range(2)]}]},
-        ]
+        # NHL ships a team's forwards, defenses and goalies as separate groups,
+        # each carrying its own `name`, and marks no starter. The old code took
+        # statistics[0] for every team, so the SECOND TEAM's forwards were shown
+        # under a "Defence" heading.
+        teams = []
+        for abbr in ("OTT", "NSH"):
+            groups = [
+                {"name": "forwards", "keys": ["timeOnIce"], "athletes": [
+                    {"starter": False, "athlete": {"shortName": abbr + " F%d" % i},
+                     "stats": ["1:00"]} for i in range(3)]},
+                {"name": "defenses", "keys": ["timeOnIce"], "athletes": [
+                    {"starter": False, "athlete": {"shortName": abbr + " D%d" % i},
+                     "stats": ["1:00"]} for i in range(2)]},
+                {"name": "goalies", "keys": ["timeOnIce"], "athletes": [
+                    {"starter": False, "athlete": {"shortName": abbr + " G"},
+                     "stats": ["1:00"]}]},
+            ]
+            # ESPN does not promise an order; the second team ships its
+            # defence group first, which is what broke the old code.
+            if abbr == "NSH":
+                groups = [groups[1], groups[0], groups[2]]
+            teams.append({"team": {"abbreviation": abbr}, "statistics": groups})
         real = fs.http_get_json
         fs.http_get_json = lambda url: {"header": {"competitions": [{"id": "9"}]},
-                                        "boxscore": {"teams": [], "players": groups}}
+                                        "boxscore": {"teams": [], "players": teams}}
         try:
             out = fs.summary_payload("hockey/nhl", "9")
         finally:
             fs.http_get_json = real
-        labels = [l["label"] for l in out["lineups"]]
-        self.assertNotIn("Starters", labels)
-        self.assertEqual(labels, ["Forwards", "Defence"])
+        self.assertEqual(len(out["lineups"]), 2)
+        for lineup in out["lineups"]:
+            self.assertEqual(lineup["label"], "Forwards")
+            # Forwards, not the defence group and not the other team's players.
+            self.assertTrue(all("F" in p["name"].split()[-1] for p in lineup["players"]))
+            self.assertEqual(lineup["team"], "OTT" if lineup is out["lineups"][0] else "NSH")
+        self.assertEqual([l["team"] for l in out["lineups"]], ["OTT", "NSH"])
+        self.assertNotIn("Starters", [l["label"] for l in out["lineups"]])
+        # Every side is its own team: the bug paired one team with the other.
+        self.assertEqual(out["lineups"][1]["team"], "NSH")
+
+    def test_hockey_defence_group_is_labelled_from_its_own_name(self):
+        # If a team only ships the defence group, the heading must say so.
+        real = fs.http_get_json
+        fs.http_get_json = lambda url: {"header": {"competitions": [{"id": "9"}]},
+                                        "boxscore": {"teams": [], "players": [
+            {"team": {"abbreviation": "OTT"}, "statistics": [
+                {"name": "defenses", "keys": ["timeOnIce"], "athletes": [
+                    {"starter": False, "athlete": {"shortName": "T. Chabot"},
+                     "stats": ["1:00"]}]}]}]}}
+        try:
+            out = fs.summary_payload("hockey/nhl", "9")
+        finally:
+            fs.http_get_json = real
+        self.assertEqual(out["lineups"][0]["label"], "Defenses")
+        self.assertEqual(out["lineups"][0]["team"], "OTT")
 
     def test_stat_keys_exist_in_the_real_basketball_payload(self):
         """Guard against ESPN renaming keys: a stale table yields an empty panel."""

@@ -7,7 +7,7 @@
   "author": "meviusisback",
   "license": "MIT",
   "repository": "https://github.com/meviusisback/omarchy-live-scores",
-  "description": "Live scores of your favorite teams in the Omarchy bar: logos, score and live clock, FlashScore-style stats in the panel, upcoming matches, results, news. When nothing is live, the match that just finished stays on the bar for the rest of the day marked as finished; right-click it to dismiss.",
+  "description": "Live scores of your favorite teams in the Omarchy bar: logos, score and live clock, FlashScore-style stats in the panel, upcoming matches, results, news. When nothing is live, the match that just finished stays on the bar with FT/Final until a day has passed or you dismiss it with a right click.",
   "kinds": [
     "bar-widget"
   ],
