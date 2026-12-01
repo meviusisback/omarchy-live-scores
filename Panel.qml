@@ -33,6 +33,9 @@ Panel {
 
   // --------------------------------------------------------------------- data
   property var liveMatches: []
+  // Full live count from the payload: `liveMatches` is capped for rendering,
+  // so the "+N" badge and the hero caption would otherwise understate it.
+  property int liveTotal: 0
   property var upcoming: []
   property var results: []
   property var lastResult: null
@@ -72,7 +75,7 @@ Panel {
   // What the bar shows: the live match, or the result that just finished.
   readonly property var barMatch: root.hasLive ? root.firstLive : (root.hasResult ? root.lastResult : null)
   readonly property var firstLive: root.hasLive ? root.liveMatches[0] : null
-  readonly property int extraLive: root.hasLive ? root.liveMatches.length - 1 : 0
+  readonly property int extraLive: root.hasLive ? Math.max(0, root.liveTotal - 1) : 0
 
   readonly property var leagueNames: ({
     "soccer/ita.1": "Serie A", "soccer/eng.1": "Premier League",
@@ -88,7 +91,7 @@ Panel {
 
   readonly property string heroCaption: {
     if (root.loading) return "LOADING…"
-    var n = (root.liveMatches || []).length
+    var n = root.hasLive ? root.liveTotal : 0
     if (n > 0) return n === 1 ? "1 LIVE" : n + " LIVE"
     if (root.hasResult) return "FULL TIME"
     if (root.errorText !== "") return "OFFLINE"
@@ -235,6 +238,7 @@ Panel {
 
   function onBoardData(data) {
     root.liveMatches = data.live || []
+    root.liveTotal = Number(data.liveTotal !== undefined ? data.liveTotal : (data.live || []).length) || 0
     root.upcoming = data.upcoming || []
     root.results = data.results || []
     root.lastResult = data.lastResult || null

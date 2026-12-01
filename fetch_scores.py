@@ -543,8 +543,8 @@ def scoreboard_payload(favorites_raw, leagues_raw):
     matchers = favorite_matchers(favorites)
     leagues = valid_leagues_or_empty(leagues_raw)
     if not leagues:
-        return {"live": [], "upcoming": [], "results": [], "lastResult": None,
-                "news": [], "error": "no-valid-leagues"}
+        return {"live": [], "liveTotal": 0, "upcoming": [], "results": [],
+                "lastResult": None, "news": [], "error": "no-valid-leagues"}
 
     jobs = board_jobs(leagues)
 
@@ -599,9 +599,21 @@ def scoreboard_payload(favorites_raw, leagues_raw):
         news.extend(fetch_news(league, limit=5))
     news = news[:10]
 
-    return {"live": live[:10], "upcoming": upcoming[:10], "results": results[:10],
+    return {"live": live[:10], "liveTotal": len(live), "upcoming": upcoming[:10],
+            "results": results[:10],
             "lastResult": results[0] if results else None,
             "news": news, "error": ""}
+
+
+def box(value):
+    """A dict, or an empty one: the payload is untrusted at every level."""
+    return value if isinstance(value, dict) else {}
+
+
+def list_of(container, key):
+    """container[key] as a list, or [] when it is missing or the wrong type."""
+    value = box(container).get(key)
+    return value if isinstance(value, list) else []
 
 
 def summary_payload(league, event_id):
@@ -611,8 +623,14 @@ def summary_payload(league, event_id):
         return {"match": {}, "stats": [], "timeline": [], "lineups": [],
                 "commentary": [], "news": [], "error": "bad-summary-request"}
     data = http_get_json("{}/{}/summary?event={}".format(API, league, event_id))
-    header = (data.get("header", {}).get("competitions") or [{}])[0]
-    teams = data.get("boxscore", {}).get("teams", [])
+    if not isinstance(data, dict):
+        data = {}
+    # Every container below is treated as untrusted: a payload where
+    # `header` or a list inside it is not the expected type must degrade to
+    # "no detail for that section", never take the whole summary down.
+    header = box(data.get("header")).get("competitions") or [{}]
+    header = box(header[0] if isinstance(header, list) and header else {})
+    teams = [t for t in list_of(data.get("boxscore"), "teams") if isinstance(t, dict)]
     by_side = {t.get("homeAway"): t for t in teams}
     sport = sport_of(league)
 
@@ -633,8 +651,10 @@ def summary_payload(league, event_id):
                       "away": away if away is not None else "–"})
 
     timeline = []
-    for det in header.get("details") or []:
-        clock = (det.get("clock") or {}).get("displayValue", "")
+    for det in list_of(header, "details"):
+        if not isinstance(det, dict):
+            continue
+        clock = box(det.get("clock")).get("displayValue", "")
         if det.get("scoringPlay"):
             kind, what = ("penalty" if det.get("penaltyKick") else "goal",
                           "Penalty goal" if det.get("penaltyKick") else "Goal")
@@ -645,20 +665,20 @@ def summary_payload(league, event_id):
         else:
             kind, what = "info", "Event"
         athletes = " · ".join(
-            (p.get("athlete") or {}).get("displayName", "")
-            for p in det.get("participants", []) if isinstance(p, dict))
+            str(box(p.get("athlete")).get("displayName", ""))
+            for p in list_of(det, "participants") if isinstance(p, dict))
         text = "{} {}".format(clock, what).strip()
         if athletes:
             text += " — " + athletes
         timeline.append({
-            "clock": clock, "text": text[:300], "kind": kind,
-            "team": (det.get("team") or {}).get("abbreviation", ""),
+            "clock": str(clock)[:30], "text": text[:300], "kind": kind,
+            "team": str(box(det.get("team")).get("abbreviation", ""))[:16],
         })
     # Same bounds as the plays fallback: a match does not need more rows
     # than fit on screen, and one long string must not become a huge Text.
     timeline = timeline[-15:]
 
-    plays = data.get("plays", []) or []
+    plays = [p for p in list_of(data, "plays") if isinstance(p, dict)]
     # Basketball and hockey have no `details`: the scoring plays live in
     # `plays` (110 of 443 for one NBA game), so the soccer timeline came out
     # empty. Same shape, newest first, capped like the commentary.
@@ -666,17 +686,17 @@ def summary_payload(league, event_id):
         for play in plays:
             if not play.get("scoringPlay"):
                 continue
-            period = (play.get("period") or {}).get("displayValue", "")
-            clock = (play.get("clock") or {}).get("displayValue", "")
-            text = (play.get("text") or "").strip()
+            period = box(play.get("period")).get("displayValue", "")
+            clock = box(play.get("clock")).get("displayValue", "")
+            text = str(play.get("text") or "").strip()
             if not text:
                 continue
             timeline.append({
-                "clock": "{} {}".format(period, clock).strip(),
+                "clock": "{} {}".format(period, clock)[:30].strip(),
                 "text": text[:300],
                 "kind": "score",
                 "team": "",
-                "score": "{}–{}".format(play.get("awayScore", ""), play.get("homeScore", "")),
+                "score": "{}–{}".format(play.get("awayScore", ""), play.get("homeScore", ""))[:20],
             })
         timeline = timeline[-15:]
 
@@ -685,38 +705,48 @@ def summary_payload(league, event_id):
     # instead, which is why the lineups section never appeared for them.
     # A match has at most two sides: the cap keeps a hostile payload from
     # instantiating thousands of groups in the panel.
+    # Build first, truncate last: capping the raw list before the "skip
+    # entries with no statistics" filter would let one empty entry take a
+    # real team's place.
     lineups = []
-    for entry in (data.get("rosters", []) or [])[:2]:
+    for entry in list_of(data, "rosters"):
+        if not isinstance(entry, dict):
+            continue
         side = entry.get("homeAway", "")
-        roster = entry.get("roster", []) or []
+        roster = [p for p in list_of(entry, "roster") if isinstance(p, dict)]
         starters = [p for p in roster if p.get("starter")] or roster[:11]
         players = []
         for p in starters:
-            athlete = p.get("athlete") or {}
-            pos = p.get("position") or {}
+            athlete = box(p.get("athlete"))
+            pos = box(p.get("position"))
             players.append({
                 "num": str(p.get("jersey", "")),
                 "name": athlete.get("shortName") or athlete.get("displayName", "?"),
                 "pos": pos.get("abbreviation", ""),
             })
-        team = entry.get("team") or {}
-        lineups.append({"side": side,
-                        "team": team.get("abbreviation", ""),
+        team = box(entry.get("team"))
+        lineups.append({"side": str(side)[:16],
+                        "team": str(team.get("abbreviation", ""))[:16],
                         "players": players[:11]})
+        if len(lineups) >= 2:
+            break
+    lineups = lineups[:2]
     if not lineups:
-        for entry in (data.get("boxscore", {}).get("players", []) or [])[:2]:
-            stats_groups = entry.get("statistics") or []
+        for entry in list_of(box(data.get("boxscore")), "players"):
+            if not isinstance(entry, dict):
+                continue
+            stats_groups = [g for g in list_of(entry, "statistics") if isinstance(g, dict)]
             if not stats_groups:
                 continue
             group = stats_groups[0]
-            keys = group.get("keys") or []
-            athletes = group.get("athletes") or []
+            keys = list_of(group, "keys")
+            athletes = [a for a in list_of(group, "athletes") if isinstance(a, dict)]
             starters = [a for a in athletes if a.get("starter")] or athletes[:5]
             players = []
             for a in starters:
-                athlete = a.get("athlete") or {}
-                pos = athlete.get("position") or {}
-                values = a.get("stats") or []
+                athlete = box(a.get("athlete"))
+                pos = box(athlete.get("position"))
+                values = a.get("stats") if isinstance(a.get("stats"), list) else []
                 stat = ""
                 if sport == "basketball" and "points" in keys:
                     idx = keys.index("points")
@@ -728,41 +758,45 @@ def summary_payload(league, event_id):
                     "pos": pos.get("abbreviation", ""),
                     "stat": stat,
                 })
-            team = entry.get("team") or {}
-            lineups.append({"side": "", "team": team.get("abbreviation", ""),
+            team = box(entry.get("team"))
+            lineups.append({"side": "", "team": str(team.get("abbreviation", ""))[:16],
                             "players": players[:5]})
+            if len(lineups) >= 2:
+                break
 
     # Text commentary (play-by-play), most recent first. `commentary` is a
     # soccer-only key; other sports get the tail of `plays`.
     commentary = []
-    for item in data.get("commentary", []) or []:
-        text = (item.get("text") or "").strip()
+    for item in list_of(data, "commentary"):
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
         if not text:
             continue
         commentary.append({
-            "clock": ((item.get("time") or {}).get("displayValue") or ""),
+            "clock": str(box(item.get("time")).get("displayValue") or "")[:30],
             "text": text[:300],
         })
     if not commentary:
         for play in plays[-15:]:
-            text = (play.get("text") or "").strip()
+            text = str(play.get("text") or "").strip()
             if not text:
                 continue
-            period = (play.get("period") or {}).get("displayValue", "")
-            clock = (play.get("clock") or {}).get("displayValue", "")
+            period = box(play.get("period")).get("displayValue", "")
+            clock = box(play.get("clock")).get("displayValue", "")
             commentary.append({
-                "clock": "{} {}".format(period, clock).strip(),
+                "clock": "{} {}".format(period, clock)[:30].strip(),
                 "text": text[:300],
             })
     commentary = commentary[-15:][::-1]
 
     news = [{
-        "headline": a.get("headline", ""),
-        "description": (a.get("description", "") or "")[:180],
-        "link": ((a.get("links") or {}).get("web") or {}).get("href", ""),
-        "published": a.get("published", ""),
+        "headline": str(a.get("headline", ""))[:300],
+        "description": str(a.get("description", "") or "")[:180],
+        "link": str(box(box(a.get("links")).get("web")).get("href", "")),
+        "published": str(a.get("published", "")),
         "league": "",
-    } for a in (data.get("news", {}).get("articles", []) or [])[:5]]
+    } for a in list_of(box(data.get("news")), "articles")[:5] if isinstance(a, dict)]
 
     # The header can be partial: a match we cannot describe must not take the
     # stats, timeline and lineups we already built down with it.
@@ -774,7 +808,7 @@ def summary_payload(league, event_id):
     match = events[0] if events else {}
     if match:
         # The "header" scoreboard has no scores: take them from competitors.
-        comps = header.get("competitors", [])
+        comps = [c for c in list_of(header, "competitors") if isinstance(c, dict)]
         for side, key in (("home", "home"), ("away", "away")):
             comp = next((c for c in comps if c.get("homeAway") == side), {})
             if comp:
@@ -791,18 +825,23 @@ def fetch_league_teams(league):
     except Exception as exc:
         sys.stderr.write("live-scores teams {}: {}\n".format(league, exc))
         return []
-    n_sports = len(data.get("sports", []))
+    sports = [s for s in list_of(data, "sports") if isinstance(s, dict)]
+    n_sports = len(sports)
     out = []
-    for sport in data.get("sports", []):
-        for lg in sport.get("leagues", []):
-            for entry in lg.get("teams", []):
-                team = entry.get("team", {})
-                logos = [l.get("href", "") for l in team.get("logos", [])
-                         if "dark" not in str(l.get("rel", ""))]
+    for sport in sports:
+        for lg in list_of(sport, "leagues"):
+            if not isinstance(lg, dict):
+                continue
+            for entry in list_of(lg, "teams"):
+                if not isinstance(entry, dict):
+                    continue
+                team = box(entry.get("team"))
+                logos = [str(box(l).get("href") or "") for l in list_of(team, "logos")
+                         if "dark" not in str(box(l).get("rel", ""))]
                 logo = logos[0] if logos else ""
                 out.append({
                     "id": str(team.get("id", "")),
-                    "label": team.get("displayName", "?"),
+                    "label": str(team.get("displayName", "?")),
                     "league": league,
                     "logo": logo if logo.startswith("https://") else "",
                     "tokens": team_tokens(team),
@@ -847,6 +886,28 @@ def teams_cache_path():
     return os.path.join(base, "omarchy-live-scores", "teams.json")
 
 
+def safe_team(team):
+    """Normalise one catalog entry, fresh or cached.
+
+    The cache is a file on disk: a tampered entry must not reach QML's
+    Image.source as file:// or plain http, and must not be written back.
+    """
+    if not isinstance(team, dict):
+        return None
+    league = team.get("league")
+    if league not in LEAGUES:
+        return None
+    logo = team.get("logo") if isinstance(team.get("logo"), str) else ""
+    tokens = team.get("tokens") if isinstance(team.get("tokens"), list) else []
+    return {
+        "id": str(team.get("id", "")),
+        "label": str(team.get("label", "?")),
+        "league": league,
+        "logo": logo if logo.startswith("https://") else "",
+        "tokens": [str(t) for t in tokens if isinstance(t, (str, int, float))],
+    }
+
+
 def merge_teams_cache(leagues, fresh):
     try:
         with open(teams_cache_path(), encoding="utf-8") as fh:
@@ -858,9 +919,10 @@ def merge_teams_cache(leagues, fresh):
     fresh_keys = set((t["league"], t["id"]) for t in fresh)
     merged = list(fresh)
     for team in cached:
-        if not isinstance(team, dict):
+        team = safe_team(team)
+        if team is None:
             continue
-        key = (team.get("league"), team.get("id"))
+        key = (team["league"], team["id"])
         if team.get("league") in leagues and key not in fresh_keys:
             merged.append(team)
             fresh_keys.add(key)

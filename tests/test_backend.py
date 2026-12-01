@@ -557,6 +557,106 @@ class TestSummary(unittest.TestCase):
             fs.http_get_json = real
         self.assertEqual(len(out["lineups"]), 2)
 
+    def test_stats_less_lineup_entry_does_not_displace_a_real_team(self):
+        # Capping before the "skip entries without statistics" filter would
+        # drop one of the two real sides.
+        fixture = load_fixture("nba_summary.json")
+        fixture["boxscore"]["players"].insert(
+            0, {"team": {"abbreviation": "XXX"}, "statistics": []})
+        real = fs.http_get_json
+        fs.http_get_json = lambda url: fixture
+        try:
+            out = fs.summary_payload("basketball/nba", "401910064")
+        finally:
+            fs.http_get_json = real
+        self.assertEqual([l["team"] for l in out["lineups"]], ["LAL", "HOU"])
+
+    def test_summary_survives_non_dict_containers(self):
+        # Every container is untrusted: none of these may blank the summary.
+        real = fs.http_get_json
+        base = load_fixture("nba_summary.json")
+        for key, value in (("header", "oops"), ("header", None), ("header", []),
+                           ("boxscore", "bad"), ("plays", "bad"),
+                           ("rosters", "bad"), ("commentary", "bad")):
+            payload = dict(base)
+            payload[key] = value
+            fs.http_get_json = lambda url, p=payload: p
+            try:
+                out = fs.summary_payload("basketball/nba", "401910064")
+            finally:
+                fs.http_get_json = real
+            self.assertIn("stats", out)
+            self.assertIn("timeline", out)
+        # Garbled inner list: the scoring timeline comes from plays and survives.
+        payload = load_fixture("nba_summary.json")
+        payload["header"]["competitions"][0]["details"] = "nope"
+        payload["header"]["competitions"][0]["competitors"] = ["x", None]
+        fs.http_get_json = lambda url: payload
+        try:
+            out = fs.summary_payload("basketball/nba", "401910064")
+        finally:
+            fs.http_get_json = real
+        self.assertGreater(len(out["stats"]), 0)
+        self.assertGreater(len(out["timeline"]), 0)
+
+    def test_non_string_logo_href_does_not_kill_a_league(self):
+        # str(logo).startswith would raise and safe_teams would swallow the
+        # whole league: a corrupt href must only blank that one logo.
+        real = fs.http_get_json
+        for href in (None, 7, {}, "https://x/1.png"):
+            fs.http_get_json = lambda url, h=href: {"sports": [{"leagues": [{"teams": [
+                {"team": {"id": "1", "displayName": "A",
+                          "logos": [{"href": h, "rel": ["full"]}]}}]}]}]}
+            try:
+                out = fs.fetch_league_teams("soccer/ita.1")
+            finally:
+                fs.http_get_json = real
+            self.assertEqual(len(out), 1, "href {!r} dropped the league".format(href))
+            expected = "https://x/1.png" if href == "https://x/1.png" else ""
+            self.assertEqual(out[0]["logo"], expected)
+
+    def test_cached_team_logo_is_scheme_filtered(self):
+        # The cache file is on disk: a tampered entry must not reach QML, and
+        # must not be written back.
+        real_path = fs.teams_cache_path
+        path = "/tmp/live-scores-test-poison.json"
+        fs.teams_cache_path = lambda: path
+        try:
+            with open(path, "w") as fh:
+                json.dump([
+                    {"id": "99", "label": "Evil", "league": "soccer/ita.1",
+                     "logo": "file:///etc/passwd", "tokens": ["evil"]},
+                    {"id": "98", "label": "Ok", "league": "soccer/ita.1",
+                     "logo": "https://x/98.png", "tokens": ["ok"]},
+                    "not-a-team",
+                ], fh)
+            merged = fs.merge_teams_cache(["soccer/ita.1"], [])
+            with open(path) as fh:
+                on_disk = json.load(fh)
+        finally:
+            fs.teams_cache_path = real_path
+        by_id = {t["id"]: t for t in merged}
+        self.assertEqual(by_id["99"]["logo"], "")
+        self.assertEqual(by_id["98"]["logo"], "https://x/98.png")
+        self.assertNotIn("not-a-team", [t.get("id") for t in on_disk])
+        self.assertEqual({t["id"]: t for t in on_disk}["99"]["logo"], "")
+
+    def test_live_total_reports_the_full_count(self):
+        events = [fake_event(str(i), state="in", clock="%d'" % (i % 90))
+                  for i in range(40)]
+        real = fs.http_get_json
+        real_news = fs.fetch_news
+        fs.http_get_json = lambda url: {"events": events}
+        fs.fetch_news = lambda league, limit=5: []
+        try:
+            out = fs.scoreboard_payload("", "soccer/ita.1")
+        finally:
+            fs.http_get_json = real
+            fs.fetch_news = real_news
+        self.assertEqual(len(out["live"]), 10)
+        # The badge must say 40 live, not 10.
+        self.assertEqual(out["liveTotal"], 40)
+
     def test_teams_payload(self):
         real = fs.http_get_json
         real_path = fs.teams_cache_path
