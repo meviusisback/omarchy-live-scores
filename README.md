@@ -2,10 +2,10 @@
 
 # Live Scores
 
-**Live scores of your favorite teams in the Omarchy bar — logos, score and minute at a glance, FlashScore-style stats, fixtures and news in the panel.**
+**Live scores of your favorite teams in the Omarchy bar — logos, score and clock at a glance, the last result kept until you dismiss it, FlashScore-style stats, fixtures and news in the panel.**
 
 [![License: MIT](https://img.shields.io/github/license/meviusisback/omarchy-live-scores)](LICENSE)
-![Version](https://img.shields.io/badge/version-1.5.0-blue)
+![Version](https://img.shields.io/badge/version-1.6.0-blue)
 ![Linux](https://img.shields.io/badge/linux-supported-1793d1)
 
 ![Live Scores panel: live match with stats, timeline and lineups](preview.png)
@@ -19,10 +19,10 @@ Following your teams shouldn't mean keeping a browser tab open. Live Scores puts
 
 ## Features
 
-- **In the bar** — while a favorite is playing: team logos, score and clock (`INT 2–1 FIO 67'`, `LAL 98–101 BOS Q3 5:23`). The score **pulses** when it changes.
-- **Result stays on the bar** — when no match is live, the most recent final (up to 24 h after kick-off) stays visible with a ✓ and `FT` / `Final` in the dim colour. The panel opens on it with its full stats. **Right-click the result to dismiss it** when you have seen enough.
-- **Live tab** — score with logos, FlashScore-style stats per sport (soccer: possession, shots, corners, cards; basketball: field goals, rebounds, assists, turnovers; hockey: shots, power play, faceoffs), scoring timeline, **lineups** (11 starters) or **starters** (5, with points), and textual play-by-play in English, as provided by ESPN. Works the same for a finished match.
-- **Upcoming tab** — only your favorites' matches (3 days ahead), plus a **Results** section with the matches that finished recently.
+- **In the bar** — while a favorite is playing: team logos, score and clock (`INT 2–1 FIO 67'`, `LAL 98–101 BOS Q3 5:23`). The score **pulses** when it changes, in any sport.
+- **Result stays on the bar** — when no match is live, the most recent final stays visible with a ✓ and `FT` / `Final` in the dim colour until a day has passed since it ended (the window is kick-off + match length + 24 h), so an evening game is still there the next morning. The panel opens on it with its full stats. **Right-click the result to dismiss it** when you have seen enough.
+- **Live tab** — score with logos, FlashScore-style stats per sport (soccer: possession, shots, corners, cards; basketball: field goals, rebounds, assists, turnovers; hockey: shots, power play, faceoffs), scoring timeline, and textual play-by-play in English, as provided by ESPN. Lineups follow the sport: **11 starters per side** in soccer, the **starting five with their points** in basketball, and the first **forwards and defence** lines in hockey (ESPN marks no starters there). Works the same for a finished match.
+- **Upcoming tab** — only your favorites' matches (3 days ahead), plus a **Results** section limited to the finals still inside the window above and not dismissed.
 - **News tab** — news from your teams' leagues; click to open.
 - **Teams tab** — **search as you type** (2+ letters) across every configured league, with logo: press ＋ to follow, ✕ to remove, then Save. National teams are included (search "italia"); the search matches team names and their short tokens, while free words (e.g. `como`) and raw ESPN ids are accepted in the `favoriteTeams` setting.
 - **Open on FlashScore** (opens the FlashScore site) and **Gamecast ESPN** (opens the exact match) buttons for full details.
@@ -61,6 +61,7 @@ Settings live in the panel, equivalently in `shell.json`:
 | `favoriteTeams` | `inter,milan,juventus,napoli,roma` (or ESPN ids: `103,118`) |
 | `leagues` | `soccer/ita.1,soccer/eng.1,…,basketball/nba,hockey/nhl` |
 | `refreshIntervalSec` | `90` (30–600) |
+| `dismissedResults` | ESPN event ids you dismissed with a right click, e.g. `401875019`; clear it to show them again |
 
 Search covers every team in the leagues above: all of Serie A, 30 NBA, 32 NHL, national teams and more.
 
@@ -78,9 +79,10 @@ python3 fetch_scores.py --teams | head -c 300
 ## Removal
 
 ```bash
-omarchy bar remove meviusisback.live-scores
 omarchy plugin remove meviusisback.live-scores --yes
 ```
+
+That is the only command needed: it disables the widget (`setPluginEnabled … false`), rescans the shell and deletes `~/.config/omarchy/plugins/meviusisback.live-scores`. Your settings stay in `shell.json` unless you remove the entry from the bar layout yourself.
 
 ## License
 
