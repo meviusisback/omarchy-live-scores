@@ -99,9 +99,12 @@ Panel {
   readonly property bool hasResult: !root.hasLive && root.lastResult !== null
   // Results still worth showing: the dismissed ones disappear from the panel
   // too, not just from the bar.
+  // True only when both sides are present and carry the same group label:
+  // then one heading is enough. A single side is captioned in its own column
+  // instead, so its team is never dropped.
   readonly property bool lineupLabelsShared: {
     var list = root.summaryLineups || []
-    if (list.length < 2) return true
+    if (list.length < 2) return false
     var first = list[0].label || ""
     return list.every(function (l) { return (l.label || "") === first })
   }
@@ -1085,10 +1088,12 @@ Panel {
                   // The backend knows what the group is ("Lineups",
                   // "Starters", "Forwards"). Only a heading shared by both
                   // sides goes here: a mixed payload (Forwards vs Defenses)
-                  // is labelled per column further down instead.
-                  text: root.summaryLineups && root.summaryLineups.length > 0
-                        ? (root.lineupLabelsShared
-                           ? (root.summaryLineups[0].label || "Lineups") : "") : ""
+                  // is labelled per column further down instead. An empty
+                  // text still lays out a line, so hide it instead.
+                  visible: text !== ""
+                  text: root.lineupLabelsShared && root.summaryLineups
+                        && root.summaryLineups.length > 0
+                        ? (root.summaryLineups[0].label || "Lineups") : ""
                   textFormat: Text.PlainText
                   color: root.foreground
                   font.family: root.fontFamily
@@ -1113,8 +1118,12 @@ Panel {
                         // different groups (the shared case is titled once
                         // above). It comes from the payload, so it is a
                         // fixed literal on the backend side.
-                        visible: !root.lineupLabelsShared && (modelData.label || "") !== ""
-                        text: modelData.team + ((modelData.label || "") !== "" ? " · " + modelData.label : "")
+                        // The team is always captioned; the group is added
+                        // only when the two sides differ, since a shared one
+                        // is already the heading above.
+                        text: modelData.team
+                              + (((modelData.label || "") !== "" && !root.lineupLabelsShared)
+                                 ? " · " + modelData.label : "")
                         textFormat: Text.PlainText
                         color: root.accent
                         font.family: root.fontFamily
