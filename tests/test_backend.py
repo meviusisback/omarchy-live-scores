@@ -444,13 +444,22 @@ class TestSummary(unittest.TestCase):
 
     def test_period_never_raises(self):
         # A hostile/garbled period must not blank the summary.
-        for bad in ("abc", "2.5", {"evil": 1}, None, [], True):
+        for bad in ("abc", "2.5", {"evil": 1}, None, [], True, float("nan")):
             m = {"league": "basketball/nba", "period": bad, "clock": "5:23",
                  "state": "in", "detail": ""}
             self.assertIsInstance(fs.progress_key(m), int)
             self.assertIsInstance(fs.match_label(m), str)
         self.assertEqual(fs.period_number({"period": "3"}), 3)
         self.assertEqual(fs.period_number({"period": True}), 0)
+
+    def test_float_period_is_accepted(self):
+        # ESPN ships 3.0 in some payloads: it is the third period, not zero.
+        self.assertEqual(fs.period_number({"period": 3.0}), 3)
+        self.assertEqual(fs.period_number({"period": "3.0"}), 0)
+        self.assertEqual(fs.period_number({"period": 3.5}), 0)
+        m = {"league": "basketball/nba", "period": 3.0, "clock": "5:23",
+             "state": "in", "detail": ""}
+        self.assertEqual(fs.match_label(m), "Q3 5:23")
 
     def test_upcoming_sort_survives_a_bad_date(self):
         # Mixed date types used to raise and empty the whole board.

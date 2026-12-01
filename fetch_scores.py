@@ -298,15 +298,24 @@ def result_sort_key(match):
 
 
 def period_number(match):
-    """ESPN's period field is a number, but a hostile payload can send
-    anything: never let it raise, or one bad field blanks the whole summary."""
+    """ESPN's period is normally an int, but it also ships floats (3.0) and a
+    hostile payload can send anything: accept a whole number, never raise, or
+    one bad field blanks the whole summary."""
     value = match.get("period")
-    if isinstance(value, bool) or not isinstance(value, int):
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, (int, float)):
+        # 3.0 is the third period; 3.5 or NaN is not a period at all.
         try:
-            value = int(str(value).strip())
-        except (TypeError, ValueError):
+            whole = int(value)
+        except (ValueError, OverflowError):
             return 0
-    return max(0, value)
+        return whole if float(value) == whole and whole > 0 else 0
+    try:
+        text = str(value).strip()
+        return int(text) if text.isdigit() else 0
+    except (TypeError, ValueError):
+        return 0
 
 
 def progress_key(match):
