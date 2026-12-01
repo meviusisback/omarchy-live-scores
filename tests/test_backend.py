@@ -86,6 +86,13 @@ class TestLeagues(unittest.TestCase):
             sport = league.split("/")[0]
             self.assertNotIn("/{}/".format(sport), url.replace("https://www.espn.com/", ""))
 
+    def test_link_strips_everything_but_digits_from_the_event_id(self):
+        # The id reaches a URL: a hostile value must not add a path or query.
+        url = fs.espn_link("basketball/nba", "9/../../evil?x=1")
+        self.assertEqual(url, "https://www.espn.com/nba/game/_/gameId/91")
+        self.assertEqual(fs.espn_link("soccer/ita.1", "abc"),
+                         "https://www.espn.com/soccer/match/_/gameId/0")
+
 
 class TestFinishedResult(unittest.TestCase):
     NOW = dt.datetime(2026, 12, 1, 20, 0, tzinfo=dt.timezone.utc)
@@ -874,6 +881,28 @@ class TestSummary(unittest.TestCase):
                              "athlete": {"shortName": "A. Bianchi"},
                              "position": {"abbreviation": "A"}}]}],
         }
+        try:
+            out = fs.summary_payload("soccer/ita.1", "9")
+        finally:
+            fs.http_get_json = real
+        self.assertEqual([l["team"] for l in out["lineups"]], ["INT", "JUV"])
+
+    def test_more_than_two_rosters_are_capped(self):
+        # A match has two sides: extra roster entries must not all be rendered.
+        real = fs.http_get_json
+        rosters = [{"homeAway": side, "team": {"abbreviation": abbr},
+                    "roster": [{"starter": True, "jersey": "1",
+                                "athlete": {"shortName": name},
+                                "position": {"abbreviation": "G"}}]}
+                   for side, abbr, name in (("home", "INT", "M. Rossi"),
+                                            ("away", "JUV", "A. Bianchi"),
+                                            ("home", "MIL", "L. Colombo"),
+                                            ("away", "ROM", "P. Neri"),
+                                            ("home", "LAZ", "S. Fabbri"))]
+        fs.http_get_json = lambda url: {
+            "header": {"competitions": [{"id": "9"}]},
+            "boxscore": {"teams": []},
+            "rosters": rosters}
         try:
             out = fs.summary_payload("soccer/ita.1", "9")
         finally:
