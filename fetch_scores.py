@@ -782,7 +782,6 @@ def summary_payload(league, event_id):
                         "players": players[:11]})
         if len(lineups) >= 2:
             break
-    lineups = lineups[:2]
     if not lineups:
         for entry in list_of(box(data.get("boxscore")), "players"):
             if not isinstance(entry, dict):
