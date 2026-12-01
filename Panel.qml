@@ -407,6 +407,13 @@ Panel {
       root.searchText = q
       return String(root.searchHits.length)
     }
+    // Same action as a right click on the bar, so it can be driven without a
+    // pointer (and verified headlessly).
+    function dismiss(): string {
+      if (!root.hasResult) return "no-result"
+      root.dismissResult()
+      return "ok"
+    }
   }
 
   // ------------------------------------------------------------ bar: live
