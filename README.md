@@ -20,7 +20,7 @@ Following your teams shouldn't mean keeping a browser tab open. Live Scores puts
 ## Features
 
 - **In the bar** — while a favorite is playing: team logos, score and clock (`INT 2–1 FIO 67'`, `LAL 98–101 BOS Q3 5:23`). The score **pulses** when it changes.
-- **Result stays on the bar** — when no match is live, the most recent final (up to 24 h after kick-off) stays visible with a ✓ and `FT` / `Final` in the dim colour. The panel opens on it with its full stats.
+- **Result stays on the bar** — when no match is live, the most recent final (up to 24 h after kick-off) stays visible with a ✓ and `FT` / `Final` in the dim colour. The panel opens on it with its full stats. **Right-click the result to dismiss it** when you have seen enough.
 - **Live tab** — score with logos, FlashScore-style stats per sport (soccer: possession, shots, corners, cards; basketball: field goals, rebounds, assists, turnovers; hockey: shots, power play, faceoffs), scoring timeline, **lineups** (11 starters) or **starters** (5, with points), and textual play-by-play in English, as provided by ESPN. Works the same for a finished match.
 - **Upcoming tab** — only your favorites' matches (3 days ahead), plus a **Results** section with the matches that finished recently.
 - **News tab** — news from your teams' leagues; click to open.
@@ -43,7 +43,7 @@ omarchy-shell shell rescanPlugins
 ## Usage
 
 - Click the bar icon to open the panel: keys `1–4` switch tabs, `R` refreshes.
-- Right-click the icon to refresh immediately.
+- Right-click the icon to refresh immediately while a match is live; right-click a finished result to dismiss it (it stops showing on the bar and in the Results list until you clear `dismissedResults`).
 - To follow a team: open the **Teams** tab, type 2+ letters, press ＋ on the team, then **Save**.
 
 ## Requirements
