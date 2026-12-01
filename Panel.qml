@@ -99,6 +99,12 @@ Panel {
   readonly property bool hasResult: !root.hasLive && root.lastResult !== null
   // Results still worth showing: the dismissed ones disappear from the panel
   // too, not just from the bar.
+  readonly property bool lineupLabelsShared: {
+    var list = root.summaryLineups || []
+    if (list.length < 2) return true
+    var first = list[0].label || ""
+    return list.every(function (l) { return (l.label || "") === first })
+  }
   readonly property var visibleResults: (root.results || []).filter(function (m) {
     return m && root.dismissedIds.indexOf(String(m.id)) === -1
   })
@@ -1077,10 +1083,12 @@ Panel {
                 Text {
                   width: parent.width
                   // The backend knows what the group is ("Lineups",
-                  // "Starters", "Forwards"): don't guess from the length.
-                  text: (root.summaryLineups && root.summaryLineups.length > 0
-                         && (root.summaryLineups[0].label || "") !== "")
-                        ? root.summaryLineups[0].label : "Lineups"
+                  // "Starters", "Forwards"). Only a heading shared by both
+                  // sides goes here: a mixed payload (Forwards vs Defenses)
+                  // is labelled per column further down instead.
+                  text: root.summaryLineups && root.summaryLineups.length > 0
+                        ? (root.lineupLabelsShared
+                           ? (root.summaryLineups[0].label || "Lineups") : "") : ""
                   textFormat: Text.PlainText
                   color: root.foreground
                   font.family: root.fontFamily
@@ -1101,12 +1109,18 @@ Panel {
                       spacing: Style.space(2)
                       Text {
                         width: parent.width
-                        text: modelData.team
+                        // Column heading, shown only when the two sides are
+                        // different groups (the shared case is titled once
+                        // above). It comes from the payload, so it is a
+                        // fixed literal on the backend side.
+                        visible: !root.lineupLabelsShared && (modelData.label || "") !== ""
+                        text: modelData.team + ((modelData.label || "") !== "" ? " · " + modelData.label : "")
                         textFormat: Text.PlainText
                         color: root.accent
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.caption
                         font.bold: true
+                        elide: Text.ElideRight
                       }
 
                       Repeater {
