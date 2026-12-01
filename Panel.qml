@@ -33,7 +33,14 @@ Panel {
   // Results the user dismissed with a right click. Persisted so the dismissed
   // FT does not come back on the next poll or after a shell restart.
   readonly property string dismissedSetting: String(setting("dismissedResults", ""))
-  readonly property var dismissedIds: dismissedSetting.split(",").map(function (s) { return s.trim() }).filter(function (s) { return s !== "" })
+  // The setting lives in shell.json, which any same-user process can edit:
+  // bound what is parsed so a corrupted value cannot stall the UI at startup,
+  // and keep only well-formed ids (the parser in fetch_scores.py emits
+  // digits only, so anything else could never match a real result anyway).
+  readonly property var dismissedIds: dismissedSetting.slice(0, 512).split(",")
+    .map(function (s) { return s.trim() })
+    .filter(function (s) { return /^[0-9]{1,32}$/.test(s) })
+    .slice(-20)
 
   // --------------------------------------------------------------------- data
   property var liveMatches: []
@@ -42,6 +49,10 @@ Panel {
   property int liveTotal: 0
   property var upcoming: []
   property var results: []
+  // lastResult is what the UI shows (dismissal applied); rawLastResult is what
+  // the board returned, so the filter can be re-applied when the setting
+  // changes without waiting for the next poll.
+  property var rawLastResult: null
   property var lastResult: null
   property var news: []
   property var teams: []
@@ -190,7 +201,16 @@ Panel {
   function persistSetting(key, value) {
     root.close()
     var entry = { id: root.moduleName }
-    for (var k in root.settings) if (k !== "id") entry[k] = root.settings[k]
+    // Own keys only: a for-in over a parsed object can pick up inherited
+    // keys (a "__proto__" entry in shell.json) and write them back as real
+    // settings.
+    var source = root.settings || {}
+    for (var k in source) {
+      if (k === "id") continue
+      if (!Object.prototype.hasOwnProperty.call(source, k)) continue
+      if (k === "__proto__" || k === "constructor" || k === "prototype") continue
+      entry[k] = source[k]
+    }
     entry[key] = value
     root.settings = entry
     if (root.bar && root.bar.shell && typeof root.bar.shell.updateEntryInline === "function")
@@ -205,11 +225,12 @@ Panel {
 
   function dismissResult() {
     if (!root.hasResult || !root.lastResult) return
-    var id = String(root.lastResult.id)
+    var id = String(root.lastResult.id).trim()
+    if (!/^[0-9]{1,32}$/.test(id)) return
     if (root.dismissedIds.indexOf(id) !== -1) return
     var ids = root.dismissedIds.concat([id])
-    // Keep the setting small: a handful of ids is plenty, and an unbounded
-    // list would grow with every match ever dismissed.
+    // Keep the setting small: the last 20 dismissals are enough, and the
+    // joined value stays far below the parse bound above.
     if (ids.length > 20) ids = ids.slice(ids.length - 20)
     root.persistSetting("dismissedResults", ids.join(","))
     root.selected = null
@@ -247,6 +268,9 @@ Panel {
     root.refresh()
   }
   onFavSettingChanged: root.refresh()
+  // Clearing dismissedResults from the settings should bring the result back
+  // without waiting for the next poll.
+  onDismissedSettingChanged: root.lastResult = root.usableResult(root.rawLastResult)
 
   function refreshSummary() {
     if (!root.selected) return
@@ -277,7 +301,8 @@ Panel {
     root.liveTotal = Number(data.liveTotal !== undefined ? data.liveTotal : (data.live || []).length) || 0
     root.upcoming = data.upcoming || []
     root.results = data.results || []
-    root.lastResult = root.usableResult(data.lastResult)
+    root.rawLastResult = data.lastResult || null
+    root.lastResult = root.usableResult(root.rawLastResult)
     root.news = data.news || []
     root.errorText = data.error || ""
     root.loading = false

@@ -155,6 +155,23 @@ class TestFinishedResult(unittest.TestCase):
         late["period"] = 2
         self.assertGreater(late["progress"], early["progress"])
 
+    def test_event_id_is_digits_only_and_bounded(self):
+        # The id becomes a URL segment and the value stored in shell.json
+        # when a result is dismissed: no separators, no unbounded length.
+        for raw in ("9" * 200000, "401,402,403", "401|2:1", "abc", " 401 "):
+            event = fake_event("x", state="in")
+            event["id"] = raw
+            m = fs.normalize_event("soccer/ita.1", event)
+            self.assertLessEqual(len(m["id"]), 32)
+            # Digits, or empty when the raw id had none: either way it is
+            # safe as a URL segment and as a stored setting value.
+            self.assertTrue(m["id"] == "" or m["id"].isdigit(),
+                            "id {!r} -> {!r}".format(raw, m["id"]))
+            self.assertNotIn(",", m["id"])
+        event = fake_event("x", state="in")
+        event["id"] = "401,402,403"
+        self.assertEqual(fs.normalize_event("soccer/ita.1", event)["id"], "401402403")
+
     def test_hostile_event_strings_are_bounded(self):
         # Nothing from the feed reaches a Text element unbounded.
         event = {"id": "1" * 500, "date": "2026-12-01T19:00Z",
@@ -236,33 +253,33 @@ class TestPayloadResults(unittest.TestCase):
     def test_only_recent_results_are_kept_and_newest_is_last_result(self):
         board = {"events": [
             # Stale matchday: the bug (Champions games from a week ago).
-            fake_event("old", state="post", detail="FT", date="2026-11-25T20:00Z"),
-            fake_event("newer", state="post", detail="FT", date="2026-12-01T21:05Z"),
-            fake_event("new", state="post", detail="FT", date="2026-12-01T19:45Z"),
-            fake_event("live", state="in", clock="67'", date="2026-12-01T19:00Z"),
+            fake_event("101", state="post", detail="FT", date="2026-11-25T20:00Z"),
+            fake_event("202", state="post", detail="FT", date="2026-12-01T21:05Z"),
+            fake_event("303", state="post", detail="FT", date="2026-12-01T19:45Z"),
+            fake_event("404", state="in", clock="67'", date="2026-12-01T19:00Z"),
         ]}
         fs.http_get_json = lambda url: board
         # The clock is injected: a hardcoded date would make this test fail
         # by itself a day after it was written.
         out = fs.scoreboard_payload("inter", "soccer/ita.1", now=self.now)
-        self.assertEqual([m["id"] for m in out["results"]], ["newer", "new"])
-        self.assertEqual(out["lastResult"]["id"], "newer")
+        self.assertEqual([m["id"] for m in out["results"]], ["202", "303"])
+        self.assertEqual(out["lastResult"]["id"], "202")
         self.assertTrue(out["results"][0]["finished"])
-        self.assertEqual(out["live"][0]["id"], "live")
+        self.assertEqual(out["live"][0]["id"], "404")
 
     def test_results_newest_first_and_tie_broken_stably(self):
         # Two 20:45 kick-offs: the order must not depend on league order.
         board = {"events": [
-            fake_event("aaa", state="post", detail="FT", date="2026-12-01T19:45Z"),
-            fake_event("bbb", state="post", detail="FT", date="2026-12-01T19:45Z"),
-            fake_event("zzz", state="post", detail="FT", date="2026-12-01T17:00Z"),
+            fake_event("111", state="post", detail="FT", date="2026-12-01T19:45Z"),
+            fake_event("222", state="post", detail="FT", date="2026-12-01T19:45Z"),
+            fake_event("333", state="post", detail="FT", date="2026-12-01T17:00Z"),
         ]}
         fs.http_get_json = lambda url: board
         out = fs.scoreboard_payload("", "soccer/ita.1", now=self.now)
         # Same kick-off: the id breaks the tie, so the pick does not follow
         # the order the leagues happen to be fetched in.
-        self.assertEqual([m["id"] for m in out["results"]], ["bbb", "aaa", "zzz"])
-        self.assertEqual(out["lastResult"]["id"], "bbb")
+        self.assertEqual([m["id"] for m in out["results"]], ["222", "111", "333"])
+        self.assertEqual(out["lastResult"]["id"], "222")
 
     def test_no_result_gives_null_last_result(self):
         fs.http_get_json = lambda url: {"events": []}
@@ -280,7 +297,7 @@ class TestPayloadResults(unittest.TestCase):
         self.assertIn("20261204", days)
 
     def test_postponed_is_not_a_result(self):
-        board = {"events": [fake_event("p", state="post", detail="Postponed",
+        board = {"events": [fake_event("505", state="post", detail="Postponed",
                                        date="2026-12-01T19:45Z")]}
         fs.http_get_json = lambda url: board
         out = fs.scoreboard_payload("inter", "soccer/ita.1", now=self.now)
@@ -288,50 +305,50 @@ class TestPayloadResults(unittest.TestCase):
         self.assertIsNone(out["lastResult"])
 
     def test_bad_date_does_not_empty_the_payload(self):
-        broken = fake_event("bad", state="in", clock="12'", date="????")
-        good = fake_event("good", state="in", clock="34'", date="2026-12-01T19:00Z")
+        broken = fake_event("606", state="in", clock="12'", date="????")
+        good = fake_event("707", state="in", clock="34'", date="2026-12-01T19:00Z")
         fs.http_get_json = lambda url: {"events": [broken, good]}
         out = fs.scoreboard_payload("inter", "soccer/ita.1", now=self.now)
-        self.assertEqual(sorted(m["id"] for m in out["live"]), ["bad", "good"])
+        self.assertEqual(sorted(m["id"] for m in out["live"]), ["606", "707"])
 
     def test_live_sorted_by_progress_not_clock_string(self):
         # Within the same quarter, "2:00" remaining is later than "9:00"
         # remaining, but sorts after it as text: progress must fix that.
-        early = fake_event("early", state="in", clock="9:00", detail="3rd Quarter",
+        early = fake_event("808", state="in", clock="9:00", detail="3rd Quarter",
                            date="2026-12-01T19:00Z")
-        late = fake_event("late", state="in", clock="2:00", detail="3rd Quarter",
+        late = fake_event("909", state="in", clock="2:00", detail="3rd Quarter",
                           date="2026-12-01T19:00Z")
         for e in (early, late):
             e["status"]["period"] = 3
         fs.http_get_json = lambda url: {"events": [early, late]}
         out = fs.scoreboard_payload("", "basketball/nba", now=self.now)
-        self.assertEqual([m["id"] for m in out["live"]], ["late", "early"])
+        self.assertEqual([m["id"] for m in out["live"]], ["909", "808"])
 
     def test_live_sorted_across_periods(self):
-        q2 = fake_event("q2", state="in", clock="1:00", detail="2nd Quarter",
+        q2 = fake_event("121", state="in", clock="1:00", detail="2nd Quarter",
                         date="2026-12-01T19:00Z")
-        q4 = fake_event("q4", state="in", clock="9:00", detail="4th Quarter",
+        q4 = fake_event("424", state="in", clock="9:00", detail="4th Quarter",
                         date="2026-12-01T19:00Z")
         for e, period in ((q2, 2), (q4, 4)):
             e["status"]["period"] = period
         fs.http_get_json = lambda url: {"events": [q2, q4]}
         out = fs.scoreboard_payload("", "basketball/nba", now=self.now)
-        self.assertEqual([m["id"] for m in out["live"]], ["q4", "q2"])
+        self.assertEqual([m["id"] for m in out["live"]], ["424", "121"])
 
     def test_soccer_stoppage_time_orders_after_the_base_minute(self):
-        first_half = fake_event("fh", state="in", clock="45'+2'", detail="1st Half",
+        first_half = fake_event("515", state="in", clock="45'+2'", detail="1st Half",
                                 date="2026-12-01T19:00Z")
-        second_half = fake_event("sh", state="in", clock="67'", detail="2nd Half",
+        second_half = fake_event("616", state="in", clock="67'", detail="2nd Half",
                                  date="2026-12-01T19:00Z")
         fs.http_get_json = lambda url: {"events": [first_half, second_half]}
         out = fs.scoreboard_payload("", "soccer/ita.1", now=self.now)
         # 45'+2' used to become 452 and outrank 67'.
-        self.assertEqual([m["id"] for m in out["live"]], ["sh", "fh"])
+        self.assertEqual([m["id"] for m in out["live"]], ["616", "515"])
 
     def test_soccer_late_match_outranks_an_early_basketball_one(self):
-        soccer = fake_event("soccer", state="in", clock="89'", detail="2nd Half",
+        soccer = fake_event("717", state="in", clock="89'", detail="2nd Half",
                             date="2026-12-01T19:00Z")
-        nba = fake_event("nba", state="in", clock="11:30", detail="1st Quarter",
+        nba = fake_event("818", state="in", clock="11:30", detail="1st Quarter",
                          date="2026-12-01T19:00Z")
         nba["status"]["period"] = 1
 
@@ -342,7 +359,7 @@ class TestPayloadResults(unittest.TestCase):
 
         fs.http_get_json = board
         out = fs.scoreboard_payload("", "soccer/ita.1,basketball/nba", now=self.now)
-        self.assertEqual([m["id"] for m in out["live"]], ["soccer", "nba"])
+        self.assertEqual([m["id"] for m in out["live"]], ["717", "818"])
 
 
 class TestMatching(unittest.TestCase):
@@ -642,8 +659,8 @@ class TestSummary(unittest.TestCase):
     def test_upcoming_sort_survives_a_bad_date(self):
         # Mixed date types used to raise and empty the whole board.
         board = {"events": [
-            fake_event("bad", state="pre", detail="Scheduled", date=12345),
-            fake_event("good", state="pre", detail="Scheduled",
+            fake_event("606", state="pre", detail="Scheduled", date=12345),
+            fake_event("707", state="pre", detail="Scheduled",
                        date="2026-12-04T19:45Z"),
         ]}
         real = fs.http_get_json
@@ -655,7 +672,7 @@ class TestSummary(unittest.TestCase):
         finally:
             fs.http_get_json = real
             fs.fetch_news = real_news
-        self.assertEqual(sorted(m["id"] for m in out["upcoming"]), ["bad", "good"])
+        self.assertEqual(sorted(m["id"] for m in out["upcoming"]), ["606", "707"])
 
     def test_live_rows_are_capped(self):
         events = [fake_event(str(i), state="in", clock="%d'" % (i % 90))

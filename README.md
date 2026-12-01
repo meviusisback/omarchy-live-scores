@@ -43,7 +43,7 @@ omarchy-shell shell rescanPlugins
 ## Usage
 
 - Click the bar icon to open the panel: keys `1–4` switch tabs, `R` refreshes.
-- Right-click the icon to refresh immediately while a match is live; right-click a finished result to dismiss it (it stops showing on the bar and in the Results list until you clear `dismissedResults`).
+- Right-click the icon to refresh immediately while a match is live; right-click a finished result to dismiss it — it stops showing on the bar and in the Results list. The widget remembers the last 20 dismissals; clearing `dismissedResults` brings them back.
 - To follow a team: open the **Teams** tab, type 2+ letters, press ＋ on the team, then **Save**.
 
 ## Requirements
@@ -61,7 +61,7 @@ Settings live in the panel, equivalently in `shell.json`:
 | `favoriteTeams` | `inter,milan,juventus,napoli,roma` (or ESPN ids: `103,118`) |
 | `leagues` | `soccer/ita.1,soccer/eng.1,…,basketball/nba,hockey/nhl` |
 | `refreshIntervalSec` | `90` (30–600) |
-| `dismissedResults` | ESPN event ids you dismissed with a right click, e.g. `401875019`; clear it to show them again |
+| `dismissedResults` | ESPN event ids you dismissed with a right click, e.g. `401875019`; the widget keeps the last 20, clear it to show them again |
 
 Search covers every team in the leagues above: all of Serie A, 30 NBA, 32 NHL, national teams and more.
 
@@ -69,7 +69,7 @@ Search covers every team in the leagues above: all of Serie A, 30 NBA, 32 NHL, n
 
 A stdlib-only fetcher (`fetch_scores.py`) polls the ESPN public API (`site.api.espn.com`, **no key needed**) covering soccer (Serie A, Premier League, LaLiga, Bundesliga, Ligue 1, Eredivisie, Liga Portugal, Champions League, Europa League, Euros, Nations League with national teams), basketball (NBA) and hockey (NHL) — but not the lower divisions, which is the gap vs the full FlashScore database. Competition coverage is limited to those leagues: the plugin only accepts the slugs it ships, so a competition outside that list (the EuroCup, domestic basketball leagues other than the NBA, the lower divisions, the World Cup) is not covered at all — supporting one takes a code change. EuroLeague and the Italian LBA (`basketball/euroleague`, `basketball/lba`) were listed until 1.5.0 and have been removed: ESPN stopped publishing their scoreboards (empty for every date, standings and team pages 404), so the widget showed nothing for a team you could pick in the Teams tab. A saved setting that still names them falls back to the full league list. The "FlashScore-style stats" are the official match data presented the FlashScore way; the panel's **Open on FlashScore** button opens the FlashScore site (`flashscore.it`) — the ESPN button opens the exact match. `Panel.qml` renders bar and panel from the fetched JSON.
 
-Verify with `PYTHONPATH=. python3 tests/test_backend.py` — 81 tests, fixtures only, no network. Probe the fetcher directly:
+Verify with `PYTHONPATH=. python3 tests/test_backend.py` — 82 tests, fixtures only, no network. Probe the fetcher directly:
 
 ```bash
 python3 fetch_scores.py --favorites "inter,milan" --leagues "soccer/ita.1" | head -c 600

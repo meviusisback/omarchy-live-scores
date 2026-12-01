@@ -54,7 +54,9 @@
         "type": "string",
         "label": "Dismissed results",
         "defaultValue": "",
-        "description": "Matches whose finished result you dismissed with a right click on the bar, comma separated ESPN event ids. Managed by the widget; clear it to show those results again."
+        "description": "Matches whose finished result you dismissed with a right click on the bar, comma separated ESPN ids. Managed by the widget: the last 20 dismissals are kept. Clear it to show those results again.",
+        "maxLength": 512,
+        "pattern": "^([0-9]{1,32})(,[0-9]{1,32})*$"
       }
     ]
   }

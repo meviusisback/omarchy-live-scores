@@ -507,7 +507,11 @@ def normalize_event(league, event):
     status = event.get("status", {})
     stype = status.get("type", {})
     match = {
-        "id": str(event.get("id", "")),
+        # The id is the value Panel persists into shell.json when a result is
+        # dismissed, and it becomes the value of a URL: digits only, bounded,
+        # so a hostile id cannot bloat the settings file or smuggle list
+        # separators into it.
+        "id": "".join(c for c in str(event.get("id", "")) if c.isdigit())[:32],
         "league": league,
         "leagueName": str(LEAGUES.get(league, league))[:40],
         "home": competitor_info(home),
