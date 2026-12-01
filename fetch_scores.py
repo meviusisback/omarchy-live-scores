@@ -493,7 +493,7 @@ def espn_link(league, event_id):
     """
     sport, _, slug = league.partition("/")
     kind = "match" if sport == "soccer" else "game"
-    eid = "".join(c for c in str(event_id) if c.isdigit()) or "0"
+    eid = "".join(c for c in str(event_id) if c in "0123456789") or "0"
     if sport == "soccer" or not slug:
         return "https://www.espn.com/soccer/{}/_/gameId/{}".format(kind, eid)
     return "https://www.espn.com/{}/{}/_/gameId/{}".format(slug, kind, eid)
@@ -511,7 +511,8 @@ def normalize_event(league, event):
         # dismissed, and it becomes the value of a URL: digits only, bounded,
         # so a hostile id cannot bloat the settings file or smuggle list
         # separators into it.
-        "id": "".join(c for c in str(event.get("id", "")) if c.isdigit())[:32],
+        "id": "".join(c for c in str(event.get("id", ""))
+                      if c in "0123456789")[:32],
         "league": league,
         "leagueName": str(LEAGUES.get(league, league))[:40],
         "home": competitor_info(home),
@@ -801,7 +802,7 @@ def summary_payload(league, event_id):
                       if list_of(g, "athletes") or list_of(g, "keys")]
             if sport == "hockey":
                 groups = [g for g in groups
-                          if fold(g.get("name") or "") == "forwards"] or groups
+                          if fold(g.get("name") or "").strip() == "forwards"] or groups
             if not groups:
                 continue
             group = groups[0]
@@ -830,9 +831,12 @@ def summary_payload(league, event_id):
             # The label comes from the group itself when ESPN names it, so the
             # panel can never caption one team's forwards as another's defence.
             # Hockey marks no starters: this is the first line, not a five.
-            given = fold(group.get("name") or group.get("displayName") or "")
+            given = fold(group.get("name") or group.get("displayName") or "").strip()
             if given in ("forwards", "defenses", "defence", "goalies"):
-                group_label = str(group.get("name") or "").capitalize()
+                # Fixed literals: this string is rendered as a heading, and
+                # the payload must not decide its length.
+                group_label = {"forwards": "Forwards", "defenses": "Defenses",
+                               "defence": "Defences", "goalies": "Goalies"}[given]
             elif sport == "basketball":
                 group_label = "Starters"
             else:

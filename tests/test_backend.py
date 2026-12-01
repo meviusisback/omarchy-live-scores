@@ -172,6 +172,38 @@ class TestFinishedResult(unittest.TestCase):
         event["id"] = "401,402,403"
         self.assertEqual(fs.normalize_event("soccer/ita.1", event)["id"], "401402403")
 
+    def test_non_ascii_digits_are_not_an_event_id(self):
+        # str.isdigit() accepts Arabic-Indic digits, but the panel's filter
+        # and the stored setting only accept ASCII: such an id would render
+        # a result that can never be dismissed.
+        event = fake_event("x", state="in")
+        event["id"] = "١٢٣٤٥"
+        m = fs.normalize_event("soccer/ita.1", event)
+        self.assertEqual(m["id"], "")
+        self.assertTrue(m["espnLink"].endswith("/gameId/0"))
+
+    def test_lineup_heading_is_a_fixed_literal(self):
+        # The heading is rendered as text: the payload must not set its
+        # length or spelling.
+        real = fs.http_get_json
+        # The payload's spelling is deliberately different from the literal
+        # that must be shown, and case-odd, so a capitalized echo would fail.
+        for given, expected in (("forwards", "Forwards"),
+                                ("defenses", "Defenses"),
+                                ("goalies", "Goalies")):
+            fs.http_get_json = lambda url, g=given: {
+                "header": {"competitions": [{"id": "9"}]},
+                "boxscore": {"teams": [], "players": [
+                    {"team": {"abbreviation": "OTT"}, "statistics": [
+                        {"name": g.upper() + " " * 3, "keys": ["timeOnIce"], "athletes": [
+                            {"starter": False, "athlete": {"shortName": "X"},
+                             "stats": ["1:00"]}]}]}]}}
+            try:
+                out = fs.summary_payload("hockey/nhl", "9")
+            finally:
+                fs.http_get_json = real
+            self.assertEqual(out["lineups"][0]["label"], expected)
+
     def test_hostile_event_strings_are_bounded(self):
         # Nothing from the feed reaches a Text element unbounded.
         event = {"id": "1" * 500, "date": "2026-12-01T19:00Z",

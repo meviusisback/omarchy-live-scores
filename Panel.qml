@@ -35,12 +35,19 @@ Panel {
   readonly property string dismissedSetting: String(setting("dismissedResults", ""))
   // The setting lives in shell.json, which any same-user process can edit:
   // bound what is parsed so a corrupted value cannot stall the UI at startup,
-  // and keep only well-formed ids (the parser in fetch_scores.py emits
+  // and keep only well-formed ids (the parser in fetch_scores.py emits ASCII
   // digits only, so anything else could never match a real result anyway).
-  readonly property var dismissedIds: dismissedSetting.slice(0, 512).split(",")
-    .map(function (s) { return s.trim() })
-    .filter(function (s) { return /^[0-9]{1,32}$/.test(s) })
-    .slice(-20)
+  // A plain function, not an inline expression, so a handler can parse the
+  // NEW value: reading the bound property inside onDismissedSettingChanged
+  // yields the previous one.
+  function parseDismissedIds(raw) {
+    return String(raw === undefined || raw === null ? "" : raw)
+      .slice(0, 700).split(",")
+      .map(function (s) { return s.trim() })
+      .filter(function (s) { return /^[0-9]{1,32}$/.test(s) })
+      .slice(-20)
+  }
+  readonly property var dismissedIds: parseDismissedIds(dismissedSetting)
 
   // --------------------------------------------------------------------- data
   property var liveMatches: []
@@ -217,10 +224,19 @@ Panel {
       root.bar.shell.updateEntryInline(root.moduleName, entry)
   }
 
-  // A result the user right-clicked away is not shown again.
-  function usableResult(result) {
+  // A result the user right-clicked away is not shown again. `ids` defaults
+  // to the current setting but can be the value being applied right now.
+  function usableResult(result, ids) {
     if (!result || !result.id) return null
-    return root.dismissedIds.indexOf(String(result.id)) === -1 ? result : null
+    var list = ids === undefined ? root.dismissedIds : ids
+    return list.indexOf(String(result.id)) === -1 ? result : null
+  }
+
+  // Re-derive what the bar shows from a given dismissed list.
+  function applyDismissed(raw) {
+    var ids = root.parseDismissedIds(raw)
+    root.lastResult = root.usableResult(root.rawLastResult, ids)
+    if (!root.lastResult && !root.hasLive) root.selected = null
   }
 
   function dismissResult() {
@@ -229,11 +245,19 @@ Panel {
     if (!/^[0-9]{1,32}$/.test(id)) return
     if (root.dismissedIds.indexOf(id) !== -1) return
     var ids = root.dismissedIds.concat([id])
-    // Keep the setting small: the last 20 dismissals are enough, and the
-    // joined value stays far below the parse bound above.
+    // Keep the setting small: the last 20 dismissals are enough. Real ESPN
+    // ids are 9 digits, so the joined value is ~200 chars; trim further only
+    // if unusually long ids would push it past the documented bound.
     if (ids.length > 20) ids = ids.slice(ids.length - 20)
-    root.persistSetting("dismissedResults", ids.join(","))
-    root.selected = null
+    var joined = ids.join(",")
+    while (joined.length > 700 && ids.length > 1) {
+      ids = ids.slice(1)
+      joined = ids.join(",")
+    }
+    // Apply before writing: the write is asynchronous through the shell, and
+    // the bar must stop showing the result on this click, not 90 s later.
+    root.applyDismissed(joined)
+    root.persistSetting("dismissedResults", joined)
     root.refresh()
   }
 
@@ -270,7 +294,10 @@ Panel {
   onFavSettingChanged: root.refresh()
   // Clearing dismissedResults from the settings should bring the result back
   // without waiting for the next poll.
-  onDismissedSettingChanged: root.lastResult = root.usableResult(root.rawLastResult)
+  // Apply the change now: a dismiss must clear the bar at once, and clearing
+  // the setting must bring the result back at once. Parsing the new value
+  // explicitly avoids reading the still-stale bound property.
+  onDismissedSettingChanged: root.applyDismissed(root.dismissedSetting)
 
   function refreshSummary() {
     if (!root.selected) return
@@ -445,8 +472,15 @@ Panel {
   Item {
     id: liveItem
     visible: root.hasLive || root.hasResult
-    implicitWidth: liveRow.implicitWidth + Style.space(10)
+    // Every child below is anchored relative to barContent, and barContent is
+    // sized by the same explicit chain that sizes this Item, so the hit area
+    // always covers what is painted. A centred Row used to report only its
+    // spacing as width, leaving a ~19 px MouseArea under a ~130 px widget: a
+    // right-click on most of the widget never reached it.
+    implicitWidth: barContent.width + Style.space(10)
     implicitHeight: Math.max(Style.font.body * 1.5, Style.space(22))
+    width: implicitWidth
+    height: implicitHeight
 
     function triggerPress(button) {
       if (root.bar) root.bar.hideTooltip(liveItem)
@@ -457,16 +491,28 @@ Panel {
       else root.dismissResult()
     }
 
-    Row {
-      id: liveRow
+    Item {
+      id: barContent
       anchors.centerIn: parent
-      spacing: Style.space(5)
+      // Widths add up from the known pieces: the state glyph (or dot), the
+      // two logos, the score, the status label and the extra-live badge.
+      readonly property real stateW: root.hasLive ? Style.space(7) : barCheck.implicitWidth
+      readonly property real logoW: root.hasLive || root.hasResult ? Style.font.body * 1.2 : 0
+      readonly property real gap: Style.space(5)
+      width: stateW + gap + (logoW > 0 ? logoW + gap : 0)
+             + barScore.implicitWidth + gap
+             + (logoW > 0 ? logoW + gap : 0)
+             + barStatus.implicitWidth
+             + (barExtra.visible ? gap + barExtra.implicitWidth : 0)
+      height: Math.max(Style.font.body * 1.5, Style.space(22))
 
       // Live: pulsing urgent dot. Finished: a quiet ✓, so a result is never
       // mistaken for a match still being played.
       Text {
+        id: barCheck
         visible: !root.hasLive
         anchors.verticalCenter: parent.verticalCenter
+        x: 0
         text: "✓"
         textFormat: Text.PlainText
         color: root.dim
@@ -478,6 +524,7 @@ Panel {
       Rectangle {
         visible: root.hasLive
         anchors.verticalCenter: parent.verticalCenter
+        x: 0
         width: Style.space(7)
         height: width
         radius: width / 2
@@ -485,7 +532,9 @@ Panel {
       }
 
       Image {
+        id: barHomeLogo
         anchors.verticalCenter: parent.verticalCenter
+        x: barContent.stateW + barContent.gap
         width: Style.font.body * 1.2
         height: width
         visible: root.barMatch && root.barMatch.home.logo !== ""
@@ -498,6 +547,8 @@ Panel {
       Text {
         id: barScore
         anchors.verticalCenter: parent.verticalCenter
+        x: barContent.stateW + barContent.gap
+           + (barHomeLogo.visible ? barContent.logoW + barContent.gap : 0)
         transformOrigin: Item.Center
         text: root.barMatch ? root.scoreText(root.barMatch) : ""
         textFormat: Text.PlainText
@@ -508,7 +559,9 @@ Panel {
       }
 
       Image {
+        id: barAwayLogo
         anchors.verticalCenter: parent.verticalCenter
+        x: barScore.x + barScore.implicitWidth + barContent.gap
         width: Style.font.body * 1.2
         height: width
         visible: root.barMatch && root.barMatch.away.logo !== ""
@@ -519,7 +572,10 @@ Panel {
       }
 
       Text {
+        id: barStatus
         anchors.verticalCenter: parent.verticalCenter
+        x: barScore.x + barScore.implicitWidth + barContent.gap
+           + (barAwayLogo.visible ? barContent.logoW + barContent.gap : 0)
         text: root.barMatch ? root.liveLabel(root.barMatch) : ""
         textFormat: Text.PlainText
         color: root.hasLive ? root.urgent : root.dim
@@ -529,7 +585,9 @@ Panel {
       }
 
       Text {
+        id: barExtra
         anchors.verticalCenter: parent.verticalCenter
+        x: barStatus.x + barStatus.implicitWidth + barContent.gap
         visible: root.extraLive > 0
         text: "+" + root.extraLive
         textFormat: Text.PlainText
