@@ -442,6 +442,112 @@ class TestSummary(unittest.TestCase):
             fs.LEAGUES.update(saved)
         self.assertEqual(out["stats"][0]["label"], "Total shots")
 
+    def test_period_never_raises(self):
+        # A hostile/garbled period must not blank the summary.
+        for bad in ("abc", "2.5", {"evil": 1}, None, [], True):
+            m = {"league": "basketball/nba", "period": bad, "clock": "5:23",
+                 "state": "in", "detail": ""}
+            self.assertIsInstance(fs.progress_key(m), int)
+            self.assertIsInstance(fs.match_label(m), str)
+        self.assertEqual(fs.period_number({"period": "3"}), 3)
+        self.assertEqual(fs.period_number({"period": True}), 0)
+
+    def test_upcoming_sort_survives_a_bad_date(self):
+        # Mixed date types used to raise and empty the whole board.
+        board = {"events": [
+            fake_event("bad", state="pre", detail="Scheduled", date=12345),
+            fake_event("good", state="pre", detail="Scheduled",
+                       date="2026-12-04T19:45Z"),
+        ]}
+        real = fs.http_get_json
+        real_news = fs.fetch_news
+        fs.http_get_json = lambda url: board
+        fs.fetch_news = lambda league, limit=5: []
+        try:
+            out = fs.scoreboard_payload("", "soccer/ita.1")
+        finally:
+            fs.http_get_json = real
+            fs.fetch_news = real_news
+        self.assertEqual(sorted(m["id"] for m in out["upcoming"]), ["bad", "good"])
+
+    def test_live_rows_are_capped(self):
+        events = [fake_event(str(i), state="in", clock="%d'" % (i % 90))
+                  for i in range(40)]
+        real = fs.http_get_json
+        real_news = fs.fetch_news
+        fs.http_get_json = lambda url: {"events": events}
+        fs.fetch_news = lambda league, limit=5: []
+        try:
+            out = fs.scoreboard_payload("", "soccer/ita.1")
+        finally:
+            fs.http_get_json = real
+            fs.fetch_news = real_news
+        self.assertEqual(len(out["live"]), 10)
+
+    def test_non_https_logos_are_dropped(self):
+        # Image.source must never take a file:// or plain http URL.
+        game = fake_event()
+        comps = game["competitions"][0]["competitors"]
+        comps[0]["team"]["logo"] = "file:///etc/passwd"
+        comps[1]["team"]["logo"] = "http://evil.example/x.png"
+        m = fs.normalize_event("soccer/ita.1", game)
+        self.assertEqual(m["home"]["logo"], "")
+        self.assertEqual(m["away"]["logo"], "")
+
+    def test_soccer_timeline_is_bounded(self):
+        details = [{"clock": {"displayValue": "%d'" % i}, "scoringPlay": True,
+                    "participants": [{"athlete": {"displayName": "A" * 5000}}]}
+                   for i in range(200)]
+        real = fs.http_get_json
+        fs.http_get_json = lambda url: {
+            "header": {"competitions": [{"id": "9", "details": details}]},
+            "boxscore": {"teams": []}}
+        try:
+            out = fs.summary_payload("soccer/ita.1", "9")
+        finally:
+            fs.http_get_json = real
+        self.assertEqual(len(out["timeline"]), 15)
+        self.assertTrue(all(len(t["text"]) <= 300 for t in out["timeline"]))
+
+    def test_summary_survives_a_garbled_header(self):
+        real = fs.http_get_json
+        fixture = load_fixture("nba_summary.json")
+        fixture["header"]["competitions"][0]["status"] = {"period": {"evil": 1}}
+        fs.http_get_json = lambda url: fixture
+        try:
+            out = fs.summary_payload("basketball/nba", "401910064")
+        finally:
+            fs.http_get_json = real
+        # The detail view still has its stats and lineups.
+        self.assertGreater(len(out["stats"]), 0)
+        self.assertEqual(len(out["lineups"]), 2)
+
+    def test_summary_survives_a_header_that_cannot_be_parsed(self):
+        # normalize_event raises on a non-dict status: the stats and lineups
+        # already built must still come back.
+        real = fs.http_get_json
+        fixture = load_fixture("nba_summary.json")
+        fixture["header"]["competitions"][0]["status"] = "not-a-dict"
+        fs.http_get_json = lambda url: fixture
+        try:
+            out = fs.summary_payload("basketball/nba", "401910064")
+        finally:
+            fs.http_get_json = real
+        self.assertEqual(out["match"], {})
+        self.assertGreater(len(out["stats"]), 0)
+        self.assertEqual(len(out["lineups"]), 2)
+
+    def test_lineup_groups_are_capped(self):
+        fixture = load_fixture("nba_summary.json")
+        fixture["boxscore"]["players"] = fixture["boxscore"]["players"] * 500
+        real = fs.http_get_json
+        fs.http_get_json = lambda url: fixture
+        try:
+            out = fs.summary_payload("basketball/nba", "401910064")
+        finally:
+            fs.http_get_json = real
+        self.assertEqual(len(out["lineups"]), 2)
+
     def test_teams_payload(self):
         real = fs.http_get_json
         real_path = fs.teams_cache_path

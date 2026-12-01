@@ -297,6 +297,18 @@ def result_sort_key(match):
     return started or dt.datetime.min.replace(tzinfo=dt.timezone.utc)
 
 
+def period_number(match):
+    """ESPN's period field is a number, but a hostile payload can send
+    anything: never let it raise, or one bad field blanks the whole summary."""
+    value = match.get("period")
+    if isinstance(value, bool) or not isinstance(value, int):
+        try:
+            value = int(str(value).strip())
+        except (TypeError, ValueError):
+            return 0
+    return max(0, value)
+
+
 def progress_key(match):
     """Numeric progress for sorting live matches.
 
@@ -306,7 +318,7 @@ def progress_key(match):
     period * 10000 + elapsed minutes.
     """
     sport = sport_of(match.get("league"))
-    period = int(match.get("period") or 0)
+    period = period_number(match)
     if sport == "soccer":
         digits = "".join(c for c in str(match.get("clock", "")) if c.isdigit())
         return int(digits) if digits else 0
@@ -328,7 +340,7 @@ def match_label(match):
     if match.get("state") == "pre":
         # Not started: the panel shows the date, not a 0-0 clock.
         return str(match.get("detail", "")) or "Scheduled"
-    period = int(match.get("period") or 0)
+    period = period_number(match)
     clock = str(match.get("clock", "")).strip()
     if sport == "basketball":
         return "Q{} {}".format(period, clock).strip() if clock else "Q{}".format(period or "?")
@@ -415,7 +427,7 @@ def competitor_info(comp):
         "name": team.get("displayName", "?"),
         "abbr": team.get("abbreviation", "?"),
         "score": comp.get("score", "0"),
-        "logo": logo,
+        "logo": logo if str(logo).startswith("https://") else "",
         "winner": bool(comp.get("winner")),
     }
 
@@ -556,7 +568,7 @@ def scoreboard_payload(favorites_raw, leagues_raw):
             except Exception as exc:
                 sys.stderr.write("live-scores: skip {}: {}\n".format(match.get("id"), exc))
 
-    upcoming.sort(key=lambda m: m["date"])
+    upcoming.sort(key=lambda m: result_sort_key(m))
     # Live first by progress (soccer minutes, then period + clock). Stable
     # sort, so within the same progress the board order is kept.
     live.sort(key=lambda m: m.get("progress", 0), reverse=True)
@@ -578,7 +590,7 @@ def scoreboard_payload(favorites_raw, leagues_raw):
         news.extend(fetch_news(league, limit=5))
     news = news[:10]
 
-    return {"live": live, "upcoming": upcoming[:10], "results": results[:10],
+    return {"live": live[:10], "upcoming": upcoming[:10], "results": results[:10],
             "lastResult": results[0] if results else None,
             "news": news, "error": ""}
 
@@ -630,9 +642,12 @@ def summary_payload(league, event_id):
         if athletes:
             text += " — " + athletes
         timeline.append({
-            "clock": clock, "text": text, "kind": kind,
+            "clock": clock, "text": text[:300], "kind": kind,
             "team": (det.get("team") or {}).get("abbreviation", ""),
         })
+    # Same bounds as the plays fallback: a match does not need more rows
+    # than fit on screen, and one long string must not become a huge Text.
+    timeline = timeline[-15:]
 
     plays = data.get("plays", []) or []
     # Basketball and hockey have no `details`: the scoring plays live in
@@ -659,8 +674,10 @@ def summary_payload(league, event_id):
     # Formazioni: titolari per parte (numero, nome, ruolo). Soccer ships
     # `rosters`; basketball and hockey ship the starters in `boxscore.players`
     # instead, which is why the lineups section never appeared for them.
+    # A match has at most two sides: the cap keeps a hostile payload from
+    # instantiating thousands of groups in the panel.
     lineups = []
-    for entry in data.get("rosters", []) or []:
+    for entry in (data.get("rosters", []) or [])[:2]:
         side = entry.get("homeAway", "")
         roster = entry.get("roster", []) or []
         starters = [p for p in roster if p.get("starter")] or roster[:11]
@@ -678,7 +695,7 @@ def summary_payload(league, event_id):
                         "team": team.get("abbreviation", ""),
                         "players": players[:11]})
     if not lineups:
-        for entry in data.get("boxscore", {}).get("players", []) or []:
+        for entry in (data.get("boxscore", {}).get("players", []) or [])[:2]:
             stats_groups = entry.get("statistics") or []
             if not stats_groups:
                 continue
@@ -738,7 +755,13 @@ def summary_payload(league, event_id):
         "league": "",
     } for a in (data.get("news", {}).get("articles", []) or [])[:5]]
 
-    events = [e for e in [normalize_event(league, header)] if e["id"]]
+    # The header can be partial: a match we cannot describe must not take the
+    # stats, timeline and lineups we already built down with it.
+    try:
+        events = [e for e in [normalize_event(league, header)] if e["id"]]
+    except Exception as exc:
+        sys.stderr.write("live-scores: summary header {}: {}\n".format(event_id, exc))
+        events = []
     match = events[0] if events else {}
     if match:
         # The "header" scoreboard has no scores: take them from competitors.
@@ -767,11 +790,12 @@ def fetch_league_teams(league):
                 team = entry.get("team", {})
                 logos = [l.get("href", "") for l in team.get("logos", [])
                          if "dark" not in str(l.get("rel", ""))]
+                logo = logos[0] if logos else ""
                 out.append({
                     "id": str(team.get("id", "")),
                     "label": team.get("displayName", "?"),
                     "league": league,
-                    "logo": logos[0] if logos else "",
+                    "logo": logo if logo.startswith("https://") else "",
                     "tokens": team_tokens(team),
                 })
     sys.stderr.write("live-scores teams {}: {} sports -> {} teams\n".format(league, n_sports, len(out)))
