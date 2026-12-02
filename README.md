@@ -5,7 +5,7 @@
 **Live scores of your favorite teams in the Omarchy bar — logos, score and clock at a glance, the last result kept on the bar for about a day, or until you dismiss it, FlashScore-style stats, fixtures and news in the panel.**
 
 [![License: MIT](https://img.shields.io/github/license/meviusisback/omarchy-live-scores)](LICENSE)
-![Version](https://img.shields.io/badge/version-1.6.0-blue)
+![Version](https://img.shields.io/badge/version-1.6.1-blue)
 ![Linux](https://img.shields.io/badge/linux-supported-1793d1)
 
 ![Live Scores panel: a finished match with its full-time stats, the Full time block and the FT marker](preview.png)
