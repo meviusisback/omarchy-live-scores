@@ -120,6 +120,32 @@ CASES = [
         "test_prune_never_unlinks_outside_a_swapped_directory",
     ),
     (
+        "cache level ownership",
+        "fetch_scores.py",
+        "    if info.st_uid != os.geteuid():\n"
+        "        raise CacheDirRefused(\n"
+        '            "refusing cache level: {} is not owned by the plugin user"\n'
+        "            .format(path))",
+        "    if False:\n"
+        "        raise CacheDirRefused(\n"
+        '            "refusing cache level: {} is not owned by the plugin user"\n'
+        "            .format(path))",
+        "test_security_bounds.TestCacheDirectoryHold."
+        "test_a_level_owned_by_another_user_is_refused",
+    ),
+    (
+        "cache level privacy",
+        "fetch_scores.py",
+        "    if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):\n"
+        "        raise CacheDirRefused(\n"
+        '            "refusing cache level: {} is group or other writable".format(path))',
+        "    if False:\n"
+        "        raise CacheDirRefused(\n"
+        '            "refusing cache level: {} is group or other writable".format(path))',
+        "test_security_bounds.TestCacheDirectoryHold."
+        "test_a_group_writable_app_level_is_refused",
+    ),
+    (
         "helper output cap",
         "fetch_scores.py",
         "    if len(raw.encode(\"utf-8\")) <= limit:\n        return raw",

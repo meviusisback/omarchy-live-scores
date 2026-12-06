@@ -575,21 +575,25 @@ class TestLogoAllowlist(unittest.TestCase):
     def test_logo_cache_prunes_old_and_extra_files_on_open(self):
         real_dir = fs.logo_cache_dir
         with tempfile.TemporaryDirectory() as tmp:
-            fs.logo_cache_dir = lambda: tmp
+            root = os.path.join(tmp, "omarchy-live-scores")
+            cache = os.path.join(root, "logos")
+            os.mkdir(root, 0o700)
+            os.mkdir(cache, 0o700)
+            fs.logo_cache_dir = lambda: cache
             try:
                 names = []
                 for i in range(4):
                     name = ("%064x" % i) + ".img"
-                    path = os.path.join(tmp, name)
+                    path = os.path.join(cache, name)
                     with open(path, "wb") as fh:
                         fh.write(b"x")
                     os.utime(path, (1000 + i, 1000 + i))
                     names.append(name)
-                with open(os.path.join(tmp, "keep-me.txt"), "w") as fh:
+                with open(os.path.join(cache, "keep-me.txt"), "w") as fh:
                     fh.write("unrelated")
                 result = fs.prune_logo_cache(max_files=2,
                                              max_age_seconds=10 ** 12)
-                left = set(os.listdir(tmp))
+                left = set(os.listdir(cache))
             finally:
                 fs.logo_cache_dir = real_dir
         self.assertEqual(result["error"], "")
@@ -602,7 +606,11 @@ class TestLogoAllowlist(unittest.TestCase):
         real_dir = fs.logo_cache_dir
         calls = []
         with tempfile.TemporaryDirectory() as tmp:
-            fs.logo_cache_dir = lambda: tmp
+            root = os.path.join(tmp, "omarchy-live-scores")
+            cache = os.path.join(root, "logos")
+            os.mkdir(root, 0o700)
+            os.mkdir(cache, 0o700)
+            fs.logo_cache_dir = lambda: cache
             fs.http_get_bytes = lambda url, **kwargs: (
                 calls.append(url), b"PNGDATA")[1]
             try:
@@ -611,7 +619,8 @@ class TestLogoAllowlist(unittest.TestCase):
                 with open(path, "rb") as fh:
                     self.assertEqual(fh.read(), b"PNGDATA")
                 self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
-                self.assertEqual(stat.S_IMODE(os.stat(tmp).st_mode), 0o700)
+                self.assertEqual(stat.S_IMODE(os.stat(cache).st_mode), 0o700)
+                self.assertEqual(stat.S_IMODE(os.stat(root).st_mode), 0o700)
                 self.assertRegex(os.path.basename(path),
                                  r"^[0-9a-f]{64}\.img$")
                 again = fs.fetch_logo_to_cache(
@@ -689,6 +698,113 @@ class TestCacheDirectoryHold(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(victim, name)),
                         "the prune deleted a file outside the plugin root")
 
+    def test_app_specific_root_that_is_a_symlink_is_refused(self):
+        victim = self.make_victim()
+        victim_cache = os.path.join(victim, "logos")
+        os.mkdir(victim_cache, 0o755)
+        name = self.old_logo(victim_cache)
+        os.rmdir(self.root)
+        os.symlink(victim, self.root)
+        fs.logo_cache_dir = lambda: self.cache
+
+        result = fs.prune_logo_cache(max_files=1, max_age_seconds=0)
+
+        self.assertNotEqual(result["error"], "",
+                            "a symlinked app-specific root was not refused")
+        self.assertEqual(stat.S_IMODE(os.stat(victim_cache).st_mode), 0o755,
+                         "the chmod followed the app-specific symlink")
+        self.assertTrue(os.path.exists(os.path.join(victim_cache, name)),
+                        "the prune deleted through the app-specific symlink")
+
+        real_bytes = fs.http_get_bytes
+        fs.http_get_bytes = lambda url, **kwargs: b"PNGDATA"
+        try:
+            with self.assertRaises(fs.CacheDirRefused):
+                fs.fetch_logo_to_cache(
+                    "https://a.espncdn.com/i/teamlogos/500/103.png")
+        finally:
+            fs.http_get_bytes = real_bytes
+        self.assertEqual(stat.S_IMODE(os.stat(victim_cache).st_mode), 0o755,
+                         "the chmod followed the app-specific symlink")
+
+    def test_app_specific_root_swapped_before_prune_deletes_nothing(self):
+        victim = self.make_victim()
+        victim_cache = os.path.join(victim, "logos")
+        os.mkdir(victim_cache, 0o700)
+        os.mkdir(self.cache, 0o700)
+        name = self.old_logo(self.cache)
+        self.old_logo(victim_cache, name)
+        fs.logo_cache_dir = lambda: self.cache
+        real_unlink = os.unlink
+        moved = self.root + "-moved"
+        swapped = {"done": False}
+
+        def swap_then_unlink(path, *args, **kwargs):
+            if not swapped["done"]:
+                swapped["done"] = True
+                os.rename(self.root, moved)
+                os.symlink(victim, self.root)
+            return real_unlink(path, *args, **kwargs)
+
+        os.unlink = swap_then_unlink
+        try:
+            result = fs.prune_logo_cache(max_files=1, max_age_seconds=0)
+        finally:
+            os.unlink = real_unlink
+        self.assertTrue(swapped["done"], "the prune never unlinked")
+        self.assertNotEqual(result["error"], "",
+                            "a swapped app-specific root was not refused")
+        self.assertTrue(os.path.exists(os.path.join(victim_cache, name)),
+                        "the prune deleted through the swapped app root")
+
+    def test_a_group_writable_app_level_is_refused(self):
+        os.chmod(self.root, 0o775)
+        fs.logo_cache_dir = lambda: self.cache
+        real_bytes = fs.http_get_bytes
+        fs.http_get_bytes = lambda url, **kwargs: b"PNGDATA"
+        try:
+            with self.assertRaises(fs.CacheDirRefused):
+                fs.fetch_logo_to_cache(
+                    "https://a.espncdn.com/i/teamlogos/500/103.png")
+            result = fs.prune_logo_cache(max_files=1, max_age_seconds=0)
+        finally:
+            fs.http_get_bytes = real_bytes
+        self.assertNotEqual(result["error"], "",
+                            "a group-writable cache level was not refused")
+        self.assertEqual(stat.S_IMODE(os.stat(self.root).st_mode), 0o775)
+        self.assertFalse(os.path.exists(self.cache),
+                         "the refused level was created or touched")
+
+    def test_a_level_owned_by_another_user_is_refused(self):
+        fs.logo_cache_dir = lambda: self.cache
+        real_lstat = os.lstat
+        target = os.path.abspath(self.root)
+
+        def owned_by_someone_else(path, *args, **kwargs):
+            info = real_lstat(path, *args, **kwargs)
+            if os.path.abspath(path) == target:
+                values = list(info)
+                values[stat.ST_UID] = os.geteuid() + 1
+                return os.stat_result(values)
+            return info
+
+        real_bytes = fs.http_get_bytes
+        fs.http_get_bytes = lambda url, **kwargs: b"PNGDATA"
+        os.lstat = owned_by_someone_else
+        try:
+            with self.assertRaises(fs.CacheDirRefused):
+                fs.fetch_logo_to_cache(
+                    "https://a.espncdn.com/i/teamlogos/500/103.png")
+            result = fs.prune_logo_cache(max_files=1, max_age_seconds=0)
+        finally:
+            os.lstat = real_lstat
+            fs.http_get_bytes = real_bytes
+        self.assertNotEqual(result["error"], "",
+                            "a cache level owned by another user was not "
+                            "refused")
+        self.assertFalse(os.path.exists(self.cache),
+                         "the refused level was created or touched")
+
     def test_chmod_refuses_a_directory_swapped_after_the_check(self):
         victim = self.make_victim()
         os.mkdir(self.cache, 0o700)
@@ -747,6 +863,7 @@ class TestCacheDirectoryHold(unittest.TestCase):
                         "the prune deleted a file outside the plugin root")
 
     def test_a_legitimate_cache_directory_still_chmods_and_prunes(self):
+        os.chmod(self.root, 0o755)
         os.mkdir(self.cache, 0o755)
         name = self.old_logo(self.cache)
         fs.logo_cache_dir = lambda: self.cache
