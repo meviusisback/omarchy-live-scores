@@ -26,6 +26,35 @@ Panel {
   readonly property color accent: Commons.Color.accent
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
+  // ----------------------------------------------------------- fetch guards
+  // The helper caps its own stdout; the shell caps what it keeps as a second
+  // layer and stops a process that crosses the cap anyway. Nothing about a
+  // provider payload is allowed to grow without a bound in QML.
+  readonly property int maxHelperOutputChars: 1048576
+  // ESPN serves team logos only from its image CDN. Exact host match, no
+  // suffix rule: "evil-espncdn.com" must never pass. A logo is only requested
+  // while the panel is open, and closing it blanks every Image.source, which
+  // cancels the request Qt still has in flight.
+  readonly property var logoHosts: ["a.espncdn.com"]
+  // Bumped on close so every logo binding re-evaluates immediately: the
+  // Image.source becomes "" and Qt cancels any request still in flight.
+  property int logoEpoch: 0
+  onOpenedChanged: if (!root.opened) root.logoEpoch++
+  function approvedLogoSource(url) {
+    if (!root.opened) return ""
+    var text = String(url === undefined || url === null ? "" : url)
+    if (text.length === 0 || text.length > 2048) return ""
+    var match = text.match(/^https:\/\/([A-Za-z0-9.-]+)(?:[/:?#]|$)/)
+    if (!match) return ""
+    if (root.logoHosts.indexOf(match[1].toLowerCase()) === -1) return ""
+    // Reading logoEpoch keeps the binding subscribed to close events.
+    if (root.logoEpoch < 0) return ""
+    return text
+  }
+  // Bytes buffered by the board helper before its byte guard kills it.
+  property int _boardOutBase: 0
+  property int _boardErrBase: 0
+
   // ---------------------------------------------------------------- settings
   readonly property string favSetting: String(setting("favoriteTeams", "inter,milan,juventus,napoli,roma,lazio"))
   readonly property var favIds: favSetting.split(",").map(function (s) { return s.trim().toLowerCase() }).filter(function (s) { return s !== "" })
@@ -285,6 +314,8 @@ Panel {
     if (boardProc.running) return
     // Rebuild the command every run: the process line
     // freezes startup arguments and would ignore new favorites.
+    root._boardOutBase = String(boardOut.text || "").length
+    root._boardErrBase = String(boardErr.text || "").length
     boardProc.command = ["python3", root.scriptPath(), "--favorites", root.favSetting, "--leagues", root.leaguesSetting]
     boardProc.running = true
   }
@@ -368,10 +399,20 @@ Panel {
   Process {
     id: boardProc
     stdout: StdioCollector {
+      id: boardOut
       waitForEnd: true
       onStreamFinished: {
+        // The helper already caps stdout; keep a second bound here so a
+        // tampered helper cannot make this string unbounded either.
+        var raw = String(text || "").slice(0, root.maxHelperOutputChars)
+        if (String(text || "").length > root.maxHelperOutputChars) {
+          root.loading = false
+          root.errorText = "output-too-large"
+          console.warn("live-scores: board output over the cap")
+          return
+        }
         try {
-          root.onBoardData(JSON.parse(text || "{}"))
+          root.onBoardData(JSON.parse(raw || "{}"))
         } catch (e) {
           root.loading = false
           root.errorText = "parse-error"
@@ -379,6 +420,7 @@ Panel {
       }
     }
     stderr: StdioCollector {
+      id: boardErr
       waitForEnd: true
       onStreamFinished: if ((text || "").trim() !== "") console.warn("live-scores:", text.trim().slice(0, 300))
     }
@@ -391,6 +433,34 @@ Panel {
     }
   }
 
+  // Byte guard for the board helper: poll the collector while the process runs
+  // and stop it once stdout or stderr passes the cap. The baseline recorded at
+  // spawn separates the previous run's stale text from this run's bytes.
+  Timer {
+    id: boardByteGuard
+    interval: 100
+    repeat: true
+    running: boardProc.running
+    onTriggered: {
+      var outLen = String(boardOut.text || "").length
+      var errLen = String(boardErr.text || "").length
+      if ((outLen !== root._boardOutBase && outLen > root.maxHelperOutputChars) ||
+          (errLen !== root._boardErrBase && errLen > root.maxHelperOutputChars)) {
+        root.errorText = "output-too-large"
+        root.loading = false
+        boardProc.running = false
+        boardKillTimer.restart()
+      }
+    }
+  }
+
+  Timer {
+    id: boardKillTimer
+    interval: 2000
+    repeat: false
+    onTriggered: if (boardProc.running) boardProc.signal(9)
+  }
+
   Process {
     id: summaryProc
     stdout: StdioCollector {
@@ -399,8 +469,14 @@ Panel {
         root.summaryLoading = false
         // Stale response: the selection changed while it was in flight.
         if (!root.selected || String(root.selected.id) !== root.summaryFor) return
+        if (String(text || "").length > root.maxHelperOutputChars) {
+          root.errorText = "output-too-large"
+          console.warn("live-scores: summary output over the cap")
+          return
+        }
         try {
-          var data = JSON.parse(text || "{}")
+          var data = JSON.parse(String(text || "").slice(0, root.maxHelperOutputChars) || "{}")
+          if (data.error) root.errorText = String(data.error).slice(0, 120)
           root.summaryStats = data.stats || []
           root.summaryTimeline = data.timeline || []
           root.summaryLineups = data.lineups || []
@@ -426,8 +502,13 @@ Panel {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        if (String(text || "").length > root.maxHelperOutputChars) {
+          root.teams = []
+          console.warn("live-scores: teams output over the cap")
+          return
+        }
         try {
-          root.teams = (JSON.parse(text || "{}")).teams || []
+          root.teams = (JSON.parse(String(text || "").slice(0, root.maxHelperOutputChars) || "{}")).teams || []
           console.log("live-scores: catalogo", root.teams.length, "squadre per", root.leaguesSetting)
         } catch (e) { root.teams = [] }
       }
@@ -547,8 +628,8 @@ Panel {
         x: barContent.stateW + barContent.gap
         width: Style.font.body * 1.2
         height: width
-        visible: root.barMatch && root.barMatch.home.logo !== ""
-        source: visible ? root.barMatch.home.logo : ""
+        visible: root.approvedLogoSource(root.barMatch ? root.barMatch.home.logo : "") !== ""
+        source: root.approvedLogoSource(root.barMatch ? root.barMatch.home.logo : "")
         fillMode: Image.PreserveAspectFit
         mipmap: true
         cache: true
@@ -574,8 +655,8 @@ Panel {
         x: barScore.x + barScore.implicitWidth + barContent.gap
         width: Style.font.body * 1.2
         height: width
-        visible: root.barMatch && root.barMatch.away.logo !== ""
-        source: visible ? root.barMatch.away.logo : ""
+        visible: root.approvedLogoSource(root.barMatch ? root.barMatch.away.logo : "") !== ""
+        source: root.approvedLogoSource(root.barMatch ? root.barMatch.away.logo : "")
         fillMode: Image.PreserveAspectFit
         mipmap: true
         cache: true
@@ -840,8 +921,8 @@ Panel {
                       anchors.verticalCenter: parent.verticalCenter
                       width: Style.font.title * 1.4
                       height: width
-                      visible: matchBlock.modelData.home.logo !== ""
-                      source: visible ? matchBlock.modelData.home.logo : ""
+                      visible: root.approvedLogoSource(matchBlock.modelData.home.logo) !== ""
+                      source: root.approvedLogoSource(matchBlock.modelData.home.logo)
                       fillMode: Image.PreserveAspectFit
                       mipmap: true
                       cache: true
@@ -859,8 +940,8 @@ Panel {
                       anchors.verticalCenter: parent.verticalCenter
                       width: Style.font.title * 1.4
                       height: width
-                      visible: matchBlock.modelData.away.logo !== ""
-                      source: visible ? matchBlock.modelData.away.logo : ""
+                      visible: root.approvedLogoSource(matchBlock.modelData.away.logo) !== ""
+                      source: root.approvedLogoSource(matchBlock.modelData.away.logo)
                       fillMode: Image.PreserveAspectFit
                       mipmap: true
                       cache: true
@@ -942,8 +1023,8 @@ Panel {
                         anchors.verticalCenter: parent.verticalCenter
                         width: Style.font.body * 1.2
                         height: width
-                        visible: resultBlock.modelData.home.logo !== ""
-                        source: visible ? resultBlock.modelData.home.logo : ""
+                        visible: root.approvedLogoSource(resultBlock.modelData.home.logo) !== ""
+                        source: root.approvedLogoSource(resultBlock.modelData.home.logo)
                         fillMode: Image.PreserveAspectFit
                         mipmap: true
                         cache: true
@@ -961,8 +1042,8 @@ Panel {
                         anchors.verticalCenter: parent.verticalCenter
                         width: Style.font.body * 1.2
                         height: width
-                        visible: resultBlock.modelData.away.logo !== ""
-                        source: visible ? resultBlock.modelData.away.logo : ""
+                        visible: root.approvedLogoSource(resultBlock.modelData.away.logo) !== ""
+                        source: root.approvedLogoSource(resultBlock.modelData.away.logo)
                         fillMode: Image.PreserveAspectFit
                         mipmap: true
                         cache: true
@@ -1461,8 +1542,8 @@ Panel {
                   anchors.verticalCenter: parent.verticalCenter
                   width: Style.font.title * 1.2
                   height: width
-                  visible: (modelData.logo || "") !== ""
-                  source: visible ? modelData.logo : ""
+                  visible: root.approvedLogoSource(modelData.logo) !== ""
+                  source: root.approvedLogoSource(modelData.logo)
                   fillMode: Image.PreserveAspectFit
                   mipmap: true
                   cache: true
