@@ -51,7 +51,7 @@ MAX_LOGO_BYTES = 2 * 1024 * 1024
 MAX_OUTPUT_BYTES = 1024 * 1024
 FETCH_DEADLINE = 20.0
 READ_CHUNK = 65536
-USER_AGENT = "omarchy-live-scores/1.6.3"
+USER_AGENT = "omarchy-live-scores/1.6.4"
 
 
 class FetchError(Exception):
@@ -814,21 +814,26 @@ def logo_cache_path(url):
 
 
 class _HeldCacheDir:
-    """A verified cache directory pinned by descriptor.
+    """A verified cache level pinned by descriptor.
 
-    Every destructive operation is performed through this descriptor
-    (`fchmod`, `unlink(..., dir_fd=...)`); the descriptor is re-checked
-    against the path before and after each step, so a directory swapped for a
-    symlink is refused instead of redirecting the operation elsewhere.
+    Every destructive operation is performed through the descriptor of the
+    level being operated on (`fchmod`, `unlink(..., dir_fd=...)`); the
+    descriptor is re-checked against the path before and after each step, so
+    a directory swapped for a symlink is refused instead of redirecting the
+    operation elsewhere. A held level also holds its parent, so a swap above
+    the directory being operated on is refused too.
     """
 
-    def __init__(self, fd, path, dev, ino):
+    def __init__(self, fd, path, dev, ino, parent=None):
         self.fd = fd
         self.path = path
         self.dev = dev
         self.ino = ino
+        self.parent = parent
 
     def verify(self):
+        if self.parent is not None:
+            self.parent.verify()
         try:
             held = os.fstat(self.fd)
         except OSError as exc:
@@ -853,9 +858,12 @@ class _HeldCacheDir:
 
     def chmod_private(self):
         self.verify()
-        os.fchmod(self.fd, CACHE_DIR_MODE)
-        # If the path was swapped while the chmod ran, say so even though the
-        # change already landed on the held directory and nowhere else.
+        level = self
+        while level is not None:
+            os.fchmod(level.fd, CACHE_DIR_MODE)
+            level = level.parent
+        # If a path was swapped while the chmods ran, say so even though
+        # every change landed on the held directory and nowhere else.
         self.verify()
 
     def stat(self, name):
@@ -882,75 +890,140 @@ class _HeldCacheDir:
         self.verify()
 
     def close(self):
+        parent, self.parent = self.parent, None
         if self.fd is not None:
             fd, self.fd = self.fd, None
             try:
                 os.close(fd)
             except OSError:
                 pass
+        if parent is not None:
+            parent.close()
 
 
-def _ensure_cache_dir(directory):
-    """Create the cache dir when absent, then pin and verify it."""
+def _cache_level_paths(directory):
+    """Every cache level from the plugin root down to `directory`.
+
+    The real layout has the plugin root under the user cache dir and the
+    logos directory inside it, but any deeper run directory is included too.
+    A caller pointing at an alternate tree still gets its level verified
+    together with the directory that owns it.
+    """
     path = os.path.abspath(directory)
-    try:
-        info = os.lstat(path)
-    except FileNotFoundError:
-        try:
-            os.makedirs(path, mode=CACHE_DIR_MODE, exist_ok=True)
-        except OSError as exc:
-            raise CacheDirRefused(
-                "cache directory cannot be created: {}".format(exc))
-    except OSError as exc:
-        raise CacheDirRefused(
-            "cache directory cannot be inspected: {}".format(exc))
-    else:
-        if stat.S_ISLNK(info.st_mode):
-            raise CacheDirRefused(
-                "refusing cache directory: {} is a symlink".format(path))
-    return _hold_cache_dir(path)
+    root = os.path.abspath(plugin_cache_root())
+    if path == root:
+        return [root]
+    if path.startswith(root + os.sep):
+        parts = os.path.relpath(path, root).split(os.sep)
+        levels = [root]
+        for index in range(1, len(parts) + 1):
+            levels.append(os.path.join(root, *parts[:index]))
+        return levels
+    return [os.path.dirname(path), path]
 
 
-def _hold_cache_dir(directory):
-    """Resolve once, verify ownership, then hold the directory by fd."""
-    path = os.path.abspath(directory)
-    root = os.path.dirname(path)
-    real_root = os.path.realpath(root)
-    real_path = os.path.realpath(path)
-    if real_path == real_root or os.path.dirname(real_path) != real_root:
+def _verify_level_info(path, info):
+    """A cache level must be the real, private directory expected there."""
+    if (stat.S_ISLNK(info.st_mode)
+            or not stat.S_ISDIR(info.st_mode)):
         raise CacheDirRefused(
-            "refusing cache directory: {} resolves outside {}"
-            .format(path, real_root))
-    try:
-        info = os.lstat(real_path)
-    except OSError as exc:
-        raise CacheDirRefused(
-            "cache directory is missing: {}".format(exc))
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-        raise CacheDirRefused(
-            "refusing cache directory: not a real directory")
+            "refusing cache level: {} is not a real directory".format(path))
     if info.st_uid != os.geteuid():
         raise CacheDirRefused(
-            "refusing cache directory: not owned by the plugin user")
+            "refusing cache level: {} is not owned by the plugin user"
+            .format(path))
     if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
         raise CacheDirRefused(
-            "refusing cache directory: group or other writable")
+            "refusing cache level: {} is group or other writable".format(path))
+
+
+def _ensure_level(path, name, parent):
+    """Create one level when absent, verify it, then hold it by descriptor."""
+    if parent is None:
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            try:
+                os.mkdir(path, CACHE_DIR_MODE)
+            except FileExistsError:
+                pass
+            except OSError as exc:
+                raise CacheDirRefused(
+                    "cache level cannot be created: {}".format(exc))
+            try:
+                info = os.lstat(path)
+            except OSError as exc:
+                raise CacheDirRefused(
+                    "cache level cannot be inspected: {}".format(exc))
+        except OSError as exc:
+            raise CacheDirRefused(
+                "cache level cannot be inspected: {}".format(exc))
+    else:
+        try:
+            info = os.stat(name, dir_fd=parent.fd, follow_symlinks=False)
+        except FileNotFoundError:
+            try:
+                os.mkdir(name, CACHE_DIR_MODE, dir_fd=parent.fd)
+            except FileExistsError:
+                pass
+            except OSError as exc:
+                raise CacheDirRefused(
+                    "cache level cannot be created: {}".format(exc))
+            try:
+                info = os.stat(name, dir_fd=parent.fd,
+                               follow_symlinks=False)
+            except OSError as exc:
+                raise CacheDirRefused(
+                    "cache level cannot be inspected: {}".format(exc))
+        except OSError as exc:
+            raise CacheDirRefused(
+                "cache level cannot be inspected: {}".format(exc))
+
+    _verify_level_info(path, info)
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
-        fd = os.open(real_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if parent is None:
+            fd = os.open(path, flags)
+        else:
+            fd = os.open(name, flags, dir_fd=parent.fd)
     except OSError as exc:
         raise CacheDirRefused(
-            "refusing cache directory: cannot hold it ({})".format(exc))
+            "refusing cache level: cannot hold {} ({})".format(path, exc))
     try:
         held = os.fstat(fd)
         if (not stat.S_ISDIR(held.st_mode)
                 or (held.st_dev, held.st_ino) != (info.st_dev, info.st_ino)):
             raise CacheDirRefused(
-                "refusing cache directory: held directory is not the "
+                "refusing cache level: held directory is not the "
                 "verified one")
     except Exception:
         os.close(fd)
         raise
-    return _HeldCacheDir(fd, real_path, info.st_dev, info.st_ino)
+    return _HeldCacheDir(fd, path, info.st_dev, info.st_ino, parent)
+
+
+def _ensure_cache_dir(directory):
+    """Create missing levels, then verify and pin every level in turn."""
+    path = os.path.abspath(directory)
+    levels = _cache_level_paths(path)
+    try:
+        os.makedirs(os.path.dirname(levels[0]), mode=CACHE_DIR_MODE,
+                    exist_ok=True)
+    except OSError as exc:
+        raise CacheDirRefused(
+            "cache root cannot be created: {}".format(exc))
+    held = []
+    try:
+        parent = None
+        for level in levels:
+            parent = _ensure_level(level, os.path.basename(level), parent)
+            held.append(parent)
+    except Exception:
+        for level in reversed(held):
+            level.close()
+        raise
+    return held[-1]
 
 
 def fetch_logo_to_cache(url, allowed_hosts=None, max_bytes=None):
