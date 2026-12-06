@@ -84,10 +84,40 @@ CASES = [
     (
         "redirect validation",
         "fetch_scores.py",
-        '        validate_url(newurl, hosts, "redirect")',
+        '        validate_url(newurl, self.hosts, "redirect")',
         "        pass  # redirect guard removed",
         "test_security_bounds.TestRedirectAllowlist."
         "test_redirect_to_non_approved_host_is_refused",
+    ),
+    (
+        "worker redirect policy assertion",
+        "fetch_scores.py",
+        "            _assert_worker_policy(opener, policy)",
+        "            pass  # worker policy assertion removed",
+        "test_security_bounds.TestWorkerRedirectPolicy."
+        "test_worker_refuses_an_opener_without_the_policy",
+    ),
+    (
+        "cache directory re-verification",
+        "fetch_scores.py",
+        "        if (stat.S_ISLNK(current.st_mode)\n"
+        "                or not stat.S_ISDIR(current.st_mode)\n"
+        "                or (current.st_dev, current.st_ino) != (self.dev, self.ino)):\n"
+        "            raise CacheDirRefused(\n"
+        '                "refusing cache operation: cache directory was replaced")',
+        "        if False:\n"
+        "            raise CacheDirRefused(\n"
+        '                "refusing cache operation: cache directory was replaced")',
+        "test_security_bounds.TestCacheDirectoryHold."
+        "test_chmod_refuses_a_directory_swapped_after_the_check",
+    ),
+    (
+        "descriptor-relative unlink",
+        "fetch_scores.py",
+        "        os.unlink(name, dir_fd=self.fd)",
+        "        os.unlink(os.path.join(self.path, name))",
+        "test_security_bounds.TestCacheDirectoryHold."
+        "test_prune_never_unlinks_outside_a_swapped_directory",
     ),
     (
         "helper output cap",

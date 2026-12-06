@@ -1088,8 +1088,8 @@ class TestSummary(unittest.TestCase):
             fs.teams_cache_path = real_path
 
     def test_http_retry(self):
-        # urlopen fails twice then succeeds: http_get_json must retry.
-        real_urlopen = fs.urllib.request.urlopen
+        # The worker's open fails twice then succeeds: http_get_json retries.
+        real_open = fs._open_url
         calls = {"n": 0}
 
         class FakeResp:
@@ -1108,18 +1108,18 @@ class TestSummary(unittest.TestCase):
             def __exit__(self, *a):
                 return False
 
-        def flaky(req, timeout=None):
+        def flaky(req, timeout=None, opener=None):
             calls["n"] += 1
             if calls["n"] < 3:
                 raise fs.urllib.request.HTTPError(
                     req.full_url, 500, "boom", None, None)
             return FakeResp()
 
-        fs.urllib.request.urlopen = flaky
+        fs._open_url = flaky
         try:
             self.assertEqual(fs.http_get_json("https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/scoreboard"), {"ok": True})
         finally:
-            fs.urllib.request.urlopen = real_urlopen
+            fs._open_url = real_open
         self.assertEqual(calls["n"], 3)
 
 

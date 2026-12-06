@@ -24,7 +24,6 @@ import re
 import socket
 import stat
 import sys
-import tempfile
 import threading
 import time
 import unicodedata
@@ -52,7 +51,7 @@ MAX_LOGO_BYTES = 2 * 1024 * 1024
 MAX_OUTPUT_BYTES = 1024 * 1024
 FETCH_DEADLINE = 20.0
 READ_CHUNK = 65536
-USER_AGENT = "omarchy-live-scores/1.6.2"
+USER_AGENT = "omarchy-live-scores/1.6.3"
 
 
 class FetchError(Exception):
@@ -103,40 +102,71 @@ def validate_url(url, allowed_hosts, what="url"):
     return url
 
 
-# The redirect allowlist is per thread because fetches run in a thread pool.
-# Each hop is validated BEFORE the next request is made; the hop counter lives
-# in the same context so the limit covers the whole chain and every redirect
-# shares the one deadline of its fetch.
-_redirect_state = threading.local()
+# The redirect policy belongs to the opener that actually follows redirects.
+# `_open_with_deadline` builds that opener inside its worker thread, so the
+# allowlist, the absolute deadline and the hop counter are instance state of
+# the worker's handler. A thread-local set by the caller would not cross into
+# the thread doing the fetch, and the worker would silently fall back to the
+# API allowlist without a deadline or a hop budget.
+class _RedirectPolicy:
+    """Per-fetch redirect rules, owned by the worker's opener."""
+
+    def __init__(self, hosts, deadline_at, max_hops=MAX_REDIRECTS):
+        self.hosts = frozenset(hosts)
+        self.deadline_at = deadline_at
+        self.max_hops = int(max_hops)
+        self.hops = 0
+        self._lock = threading.Lock()
+
+    def approve(self, newurl):
+        """Validate and count one hop, or raise a FetchError subclass."""
+        validate_url(newurl, self.hosts, "redirect")
+        if (self.deadline_at is not None
+                and time.monotonic() > self.deadline_at):
+            raise FetchDeadline("redirect deadline exceeded")
+        with self._lock:
+            self.hops += 1
+            hops = self.hops
+        if hops > self.max_hops:
+            raise BlockedURL(
+                "too many redirects (limit {})".format(self.max_hops))
 
 
 class _AllowlistRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Refuse any redirect that leaves the approved scheme/host set."""
+    """Refuse any redirect that leaves the policy's approved host set."""
 
-    # Constant: the per-request hop budget lives in _redirect_state, never on
-    # this shared instance (up to six pool threads use it at once).
-    max_redirections = MAX_REDIRECTS
-    max_repeats = MAX_REDIRECTS
+    def __init__(self, policy):
+        super().__init__()
+        self.policy = policy
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        state = getattr(_redirect_state, "state", None)
-        hosts = (state or {}).get("hosts", API_HOSTS)
-        validate_url(newurl, hosts, "redirect")
-        if state is not None:
-            # One deadline for the whole chain: a redirect never restarts it.
-            deadline_at = state.get("deadline")
-            if deadline_at is not None and time.monotonic() > deadline_at:
-                raise FetchDeadline("redirect deadline exceeded")
-            state["hops"] = state.get("hops", 0) + 1
-            if state["hops"] > MAX_REDIRECTS:
-                raise BlockedURL("too many redirects (limit {})".format(MAX_REDIRECTS))
+        self.policy.approve(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-_OPENER = urllib.request.build_opener(_AllowlistRedirectHandler())
-# Keep the stdlib call surface (`urllib.request.urlopen`) so the existing test
-# seam still works, while every request goes through the validating opener.
-urllib.request.install_opener(_OPENER)
+def _worker_redirect_handler(opener):
+    """The policy handler installed on the opener a worker actually uses."""
+    for handler in getattr(opener, "handlers", ()):
+        if isinstance(handler, _AllowlistRedirectHandler):
+            return handler
+    raise FetchError("worker opener is missing the redirect policy")
+
+
+def _assert_worker_policy(opener, policy):
+    """Assert, inside the fetching worker, that its opener owns the policy."""
+    handler = _worker_redirect_handler(opener)
+    if handler.policy is not policy:
+        raise FetchError("worker opener uses a different redirect policy")
+    if not policy.hosts:
+        raise FetchError("worker redirect policy has no host allowlist")
+    if policy.deadline_at is None:
+        raise FetchError("worker redirect policy has no deadline")
+    return handler
+
+
+def _open_url(request, timeout, opener):
+    """The worker's network entry point; tests replace this seam."""
+    return opener.open(request, timeout=timeout)
 
 
 def _read_some(response, size, deadline_at):
@@ -250,24 +280,31 @@ def read_capped(response, max_bytes, deadline_at, what="response"):
             watchdog.cancel()
 
 
-def _open_with_deadline(request, deadline_at):
+def _open_with_deadline(request, deadline_at, policy=None):
     """Open a URL under the wall-clock deadline, DNS and connect included.
 
-    `urlopen(..., timeout=...)` bounds socket operations, but a stalled
+    `open(..., timeout=...)` bounds socket operations, but a stalled
     getaddrinfo/connect runs outside it. The call therefore runs in a daemon
     thread and is joined only until the deadline; a response that arrives
-    after we gave up is closed instead of leaking.
+    after we gave up is closed instead of leaking. The redirect policy is
+    installed on an opener built by that thread, so the host allowlist, the
+    deadline and the hop limit are enforced where redirects are followed.
     """
     remaining = deadline_at - time.monotonic()
     if remaining <= 0:
         raise FetchDeadline("fetch deadline exceeded")
+    if policy is None:
+        policy = _RedirectPolicy(API_HOSTS, deadline_at)
     result = {}
     cancel = threading.Event()
 
     def worker():
         try:
-            resp = urllib.request.urlopen(
-                request, timeout=min(REQ_TIMEOUT, remaining))
+            opener = urllib.request.build_opener(
+                _AllowlistRedirectHandler(policy))
+            _assert_worker_policy(opener, policy)
+            resp = _open_url(
+                request, timeout=min(REQ_TIMEOUT, remaining), opener=opener)
             if cancel.is_set():
                 resp.close()
             else:
@@ -317,12 +354,11 @@ def _http_get(url, allowed_hosts=None, max_bytes=None, tries=1, deadline=None):
         remaining = deadline_at - time.monotonic()
         if remaining <= 0:
             raise FetchDeadline("fetch deadline exceeded")
-        state = {"hosts": hosts, "hops": 0, "deadline": deadline_at}
-        _redirect_state.state = state
+        policy = _RedirectPolicy(hosts, deadline_at)
         try:
             request = urllib.request.Request(
                 url, headers={"User-Agent": USER_AGENT})
-            resp = _open_with_deadline(request, deadline_at)
+            resp = _open_with_deadline(request, deadline_at, policy)
             try:
                 return read_capped(resp, cap, deadline_at, "response")
             finally:
@@ -342,8 +378,6 @@ def _http_get(url, allowed_hosts=None, max_bytes=None, tries=1, deadline=None):
                 pause = min(1 + attempt, max(0.0, deadline_at - time.monotonic()))
                 if pause > 0:
                     time.sleep(pause)
-        finally:
-            _redirect_state.state = None
     raise last
 
 LEAGUES = {
@@ -757,14 +791,166 @@ def approved_logo(url, allowed_hosts=None):
     return url if url_is_allowed(url, hosts) else ""
 
 
-def logo_cache_dir():
+CACHE_DIR_MODE = 0o700
+CACHE_FILE_MODE = 0o600
+
+
+class CacheDirRefused(FetchError):
+    """The cache directory is not the one the plugin verified and holds."""
+
+
+def plugin_cache_root():
     base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    return os.path.join(base, "omarchy-live-scores", "logos")
+    return os.path.join(base, "omarchy-live-scores")
+
+
+def logo_cache_dir():
+    return os.path.join(plugin_cache_root(), "logos")
 
 
 def logo_cache_path(url):
     digest = hashlib.sha256(str(url).encode("utf-8")).hexdigest()
     return os.path.join(logo_cache_dir(), digest + ".img")
+
+
+class _HeldCacheDir:
+    """A verified cache directory pinned by descriptor.
+
+    Every destructive operation is performed through this descriptor
+    (`fchmod`, `unlink(..., dir_fd=...)`); the descriptor is re-checked
+    against the path before and after each step, so a directory swapped for a
+    symlink is refused instead of redirecting the operation elsewhere.
+    """
+
+    def __init__(self, fd, path, dev, ino):
+        self.fd = fd
+        self.path = path
+        self.dev = dev
+        self.ino = ino
+
+    def verify(self):
+        try:
+            held = os.fstat(self.fd)
+        except OSError as exc:
+            raise CacheDirRefused(
+                "refusing cache operation: handle is gone ({})".format(exc))
+        if (not stat.S_ISDIR(held.st_mode)
+                or (held.st_dev, held.st_ino) != (self.dev, self.ino)):
+            raise CacheDirRefused(
+                "refusing cache operation: held directory is not the "
+                "verified one")
+        try:
+            current = os.lstat(self.path)
+        except OSError as exc:
+            raise CacheDirRefused(
+                "refusing cache operation: cache directory moved ({})"
+                .format(exc))
+        if (stat.S_ISLNK(current.st_mode)
+                or not stat.S_ISDIR(current.st_mode)
+                or (current.st_dev, current.st_ino) != (self.dev, self.ino)):
+            raise CacheDirRefused(
+                "refusing cache operation: cache directory was replaced")
+
+    def chmod_private(self):
+        self.verify()
+        os.fchmod(self.fd, CACHE_DIR_MODE)
+        # If the path was swapped while the chmod ran, say so even though the
+        # change already landed on the held directory and nowhere else.
+        self.verify()
+
+    def stat(self, name):
+        self.verify()
+        return os.stat(name, dir_fd=self.fd, follow_symlinks=False)
+
+    def listdir(self):
+        self.verify()
+        return os.listdir(self.fd)
+
+    def open_new(self, name, mode):
+        self.verify()
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        return os.open(name, flags, mode, dir_fd=self.fd)
+
+    def replace(self, src, dst):
+        self.verify()
+        os.replace(src, dst, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+        self.verify()
+
+    def unlink(self, name):
+        self.verify()
+        os.unlink(name, dir_fd=self.fd)
+        self.verify()
+
+    def close(self):
+        if self.fd is not None:
+            fd, self.fd = self.fd, None
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _ensure_cache_dir(directory):
+    """Create the cache dir when absent, then pin and verify it."""
+    path = os.path.abspath(directory)
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        try:
+            os.makedirs(path, mode=CACHE_DIR_MODE, exist_ok=True)
+        except OSError as exc:
+            raise CacheDirRefused(
+                "cache directory cannot be created: {}".format(exc))
+    except OSError as exc:
+        raise CacheDirRefused(
+            "cache directory cannot be inspected: {}".format(exc))
+    else:
+        if stat.S_ISLNK(info.st_mode):
+            raise CacheDirRefused(
+                "refusing cache directory: {} is a symlink".format(path))
+    return _hold_cache_dir(path)
+
+
+def _hold_cache_dir(directory):
+    """Resolve once, verify ownership, then hold the directory by fd."""
+    path = os.path.abspath(directory)
+    root = os.path.dirname(path)
+    real_root = os.path.realpath(root)
+    real_path = os.path.realpath(path)
+    if real_path == real_root or os.path.dirname(real_path) != real_root:
+        raise CacheDirRefused(
+            "refusing cache directory: {} resolves outside {}"
+            .format(path, real_root))
+    try:
+        info = os.lstat(real_path)
+    except OSError as exc:
+        raise CacheDirRefused(
+            "cache directory is missing: {}".format(exc))
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise CacheDirRefused(
+            "refusing cache directory: not a real directory")
+    if info.st_uid != os.geteuid():
+        raise CacheDirRefused(
+            "refusing cache directory: not owned by the plugin user")
+    if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise CacheDirRefused(
+            "refusing cache directory: group or other writable")
+    try:
+        fd = os.open(real_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise CacheDirRefused(
+            "refusing cache directory: cannot hold it ({})".format(exc))
+    try:
+        held = os.fstat(fd)
+        if (not stat.S_ISDIR(held.st_mode)
+                or (held.st_dev, held.st_ino) != (info.st_dev, info.st_ino)):
+            raise CacheDirRefused(
+                "refusing cache directory: held directory is not the "
+                "verified one")
+    except Exception:
+        os.close(fd)
+        raise
+    return _HeldCacheDir(fd, real_path, info.st_dev, info.st_ino)
 
 
 def fetch_logo_to_cache(url, allowed_hosts=None, max_bytes=None):
@@ -773,47 +959,55 @@ def fetch_logo_to_cache(url, allowed_hosts=None, max_bytes=None):
     Qt's Image loader follows redirects itself, so the panel never hands it a
     remote URL: this writes the validated bytes to a cache file and QML reads
     only that local file. Reuses a regular cached file when one is present.
+    The directory is pinned by descriptor before the chmod or any write.
     """
     hosts = LOGO_HOSTS if allowed_hosts is None else allowed_hosts
     cap = MAX_LOGO_BYTES if max_bytes is None else int(max_bytes)
     validate_url(url, hosts, "logo")
-    path = logo_cache_path(url)
-    try:
-        info = os.lstat(path)
-        if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= cap:
-            return path
-    except OSError:
-        pass
-    data = http_get_bytes(url, allowed_hosts=hosts, max_bytes=cap, tries=1)
-    if not data:
-        raise FetchError("empty logo response")
     directory = logo_cache_dir()
-    os.makedirs(directory, mode=0o700, exist_ok=True)
+    name = hashlib.sha256(str(url).encode("utf-8")).hexdigest() + ".img"
+    held = _ensure_cache_dir(directory)
     try:
-        os.chmod(directory, 0o700)
-    except OSError:
-        pass
-    fd = None
-    tmp = ""
-    try:
-        fd, tmp = tempfile.mkstemp(prefix=".logo-", dir=directory)
-        with os.fdopen(fd, "wb") as fh:
-            fd = None
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-        tmp = ""
-    finally:
-        if fd is not None:
-            os.close(fd)
-        if tmp:
+        held.chmod_private()
+        try:
+            info = held.stat(name)
+        except OSError:
+            info = None
+        if (info is not None and stat.S_ISREG(info.st_mode)
+                and 0 < info.st_size <= cap):
+            return os.path.join(directory, name)
+        data = http_get_bytes(url, allowed_hosts=hosts, max_bytes=cap, tries=1)
+        if not data:
+            raise FetchError("empty logo response")
+        fd = None
+        tmp = ".logo-{}".format(os.urandom(8).hex())
+        try:
+            fd = held.open_new(tmp, CACHE_FILE_MODE)
             try:
-                os.unlink(tmp)
+                os.fchmod(fd, CACHE_FILE_MODE)
             except OSError:
                 pass
-    return path
+            with os.fdopen(fd, "wb") as fh:
+                fd = None
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            held.replace(tmp, name)
+            tmp = ""
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            if tmp:
+                try:
+                    os.unlink(tmp, dir_fd=held.fd)
+                except OSError:
+                    pass
+    finally:
+        held.close()
+    return os.path.join(directory, name)
 
 
 def logo_payload(url):
@@ -833,46 +1027,57 @@ def prune_logo_cache(max_files=200, max_age_seconds=7 * 24 * 3600):
     """Keep the logo cache bounded. Called when the panel opens.
 
     Only our sha256-named regular files are touched; a symlink, a directory or
-    any other name in the cache dir is left alone.
+    any other name in the cache dir is left alone. The directory is pinned by
+    descriptor and every unlink is relative to that descriptor.
     """
     directory = logo_cache_dir()
     removed = 0
     try:
-        os.makedirs(directory, mode=0o700, exist_ok=True)
-        os.chmod(directory, 0o700)
-    except OSError as exc:
+        held = _ensure_cache_dir(directory)
+    except FetchError as exc:
         return {"removed": 0, "error": str(exc)[:120]}
-    entries = []
     try:
-        names = os.listdir(directory)
-    except OSError as exc:
-        return {"removed": 0, "error": str(exc)[:120]}
-    now = time.time()
-    for name in names:
-        if not LOGO_FILENAME.match(name):
-            continue
-        path = os.path.join(directory, name)
-        try:
-            info = os.lstat(path)
-        except OSError:
-            continue
-        if not stat.S_ISREG(info.st_mode):
-            continue
-        if now - info.st_mtime > max_age_seconds:
+        held.chmod_private()
+        names = held.listdir()
+        now = time.time()
+        entries = []
+        for name in names:
+            if not LOGO_FILENAME.match(name):
+                continue
             try:
-                os.unlink(path)
+                info = held.stat(name)
+            except CacheDirRefused:
+                raise
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if now - info.st_mtime > max_age_seconds:
+                try:
+                    held.unlink(name)
+                    removed += 1
+                except CacheDirRefused:
+                    raise
+                except OSError:
+                    pass
+                continue
+            entries.append((info.st_mtime, name))
+        entries.sort()
+        for _, name in (entries[:-max_files]
+                        if len(entries) > max_files else []):
+            try:
+                held.unlink(name)
                 removed += 1
+            except CacheDirRefused:
+                raise
             except OSError:
                 pass
-            continue
-        entries.append((info.st_mtime, path))
-    entries.sort()
-    for _, path in entries[:-max_files] if len(entries) > max_files else []:
-        try:
-            os.unlink(path)
-            removed += 1
-        except OSError:
-            pass
+    except FetchError as exc:
+        return {"removed": removed, "error": str(exc)[:120]}
+    except OSError as exc:
+        return {"removed": removed, "error": str(exc)[:120]}
+    finally:
+        held.close()
     return {"removed": removed, "error": ""}
 
 
@@ -1440,8 +1645,7 @@ def safe_teams(league):
 
 
 def teams_cache_path():
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    return os.path.join(base, "omarchy-live-scores", "teams.json")
+    return os.path.join(plugin_cache_root(), "teams.json")
 
 
 def safe_team(team):
