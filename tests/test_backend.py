@@ -5,7 +5,7 @@ import os
 import sys
 import unittest
 
-sys.path.insert(0, "..")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import fetch_scores as fs
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
@@ -19,7 +19,7 @@ def load_fixture(name):
 def fake_comp(name, abbr, score, home_away, tid="0"):
     return {"homeAway": home_away, "score": score,
             "team": {"id": tid, "displayName": name, "abbreviation": abbr,
-                     "logo": "https://x/{}.png".format(abbr)}}
+                     "logo": "https://a.espncdn.com/i/teamlogos/{}.png".format(abbr)}}
 
 
 def fake_event(eid="1", state="in", clock="67'", detail="2nd Half - 67'", date="2026-10-25T18:00Z"):
@@ -276,7 +276,7 @@ class TestPayloadResults(unittest.TestCase):
         self.real_news = fs.fetch_news
         # Injected everywhere a date matters: the suite must not age.
         self.now = dt.datetime(2026, 12, 1, 21, 0, tzinfo=dt.timezone.utc)
-        fs.fetch_news = lambda league, limit=5: []
+        fs.fetch_news = lambda league, limit=5, errors=None: []
 
     def tearDown(self):
         fs.http_get_json = self.real
@@ -731,7 +731,7 @@ class TestSummary(unittest.TestCase):
         real = fs.http_get_json
         real_news = fs.fetch_news
         fs.http_get_json = lambda url: board
-        fs.fetch_news = lambda league, limit=5: []
+        fs.fetch_news = lambda league, limit=5, errors=None: []
         try:
             out = fs.scoreboard_payload("", "soccer/ita.1")
         finally:
@@ -745,7 +745,7 @@ class TestSummary(unittest.TestCase):
         real = fs.http_get_json
         real_news = fs.fetch_news
         fs.http_get_json = lambda url: {"events": events}
-        fs.fetch_news = lambda league, limit=5: []
+        fs.fetch_news = lambda league, limit=5, errors=None: []
         try:
             out = fs.scoreboard_payload("", "soccer/ita.1")
         finally:
@@ -863,7 +863,7 @@ class TestSummary(unittest.TestCase):
         # str(logo).startswith would raise and safe_teams would swallow the
         # whole league: a corrupt href must only blank that one logo.
         real = fs.http_get_json
-        for href in (None, 7, {}, "https://x/1.png"):
+        for href in (None, 7, {}, "https://a.espncdn.com/i/teamlogos/1.png"):
             fs.http_get_json = lambda url, h=href: {"sports": [{"leagues": [{"teams": [
                 {"team": {"id": "1", "displayName": "A",
                           "logos": [{"href": h, "rel": ["full"]}]}}]}]}]}
@@ -872,7 +872,7 @@ class TestSummary(unittest.TestCase):
             finally:
                 fs.http_get_json = real
             self.assertEqual(len(out), 1, "href {!r} dropped the league".format(href))
-            expected = "https://x/1.png" if href == "https://x/1.png" else ""
+            expected = "https://a.espncdn.com/i/teamlogos/1.png" if href == "https://a.espncdn.com/i/teamlogos/1.png" else ""
             self.assertEqual(out[0]["logo"], expected)
 
     def test_cached_team_logo_is_scheme_filtered(self):
@@ -887,7 +887,7 @@ class TestSummary(unittest.TestCase):
                     {"id": "99", "label": "Evil", "league": "soccer/ita.1",
                      "logo": "file:///etc/passwd", "tokens": ["evil"]},
                     {"id": "98", "label": "Ok", "league": "soccer/ita.1",
-                     "logo": "https://x/98.png", "tokens": ["ok"]},
+                     "logo": "https://a.espncdn.com/i/teamlogos/98.png", "tokens": ["ok"]},
                     "not-a-team",
                 ], fh)
             merged = fs.merge_teams_cache(["soccer/ita.1"], [])
@@ -897,7 +897,7 @@ class TestSummary(unittest.TestCase):
             fs.teams_cache_path = real_path
         by_id = {t["id"]: t for t in merged}
         self.assertEqual(by_id["99"]["logo"], "")
-        self.assertEqual(by_id["98"]["logo"], "https://x/98.png")
+        self.assertEqual(by_id["98"]["logo"], "https://a.espncdn.com/i/teamlogos/98.png")
         self.assertNotIn("not-a-team", [t.get("id") for t in on_disk])
         self.assertEqual({t["id"]: t for t in on_disk}["99"]["logo"], "")
 
@@ -909,7 +909,7 @@ class TestSummary(unittest.TestCase):
             with open(path, "w") as fh:
                 json.dump([{"id": "1", "label": "X", "league": ["soccer/ita.1"]},
                            {"id": "2", "label": "Ok", "league": "soccer/ita.1",
-                            "logo": "https://x/2.png"}], fh)
+                            "logo": "https://a.espncdn.com/i/teamlogos/2.png"}], fh)
             merged = fs.merge_teams_cache(["soccer/ita.1"], [])
         finally:
             fs.teams_cache_path = real_path
@@ -922,7 +922,7 @@ class TestSummary(unittest.TestCase):
         try:
             with open(path, "w") as fh:
                 json.dump([{"id": "77", "label": "Como", "league": "soccer/ita.1",
-                            "logo": "https://x/77.png"}], fh)
+                            "logo": "https://a.espncdn.com/i/teamlogos/77.png"}], fh)
             merged = fs.merge_teams_cache(["soccer/ita.1"], [])
         finally:
             fs.teams_cache_path = real_path
@@ -935,7 +935,7 @@ class TestSummary(unittest.TestCase):
         real = fs.http_get_json
         real_news = fs.fetch_news
         fs.http_get_json = lambda url: {"events": events}
-        fs.fetch_news = lambda league, limit=5: []
+        fs.fetch_news = lambda league, limit=5, errors=None: []
         try:
             out = fs.scoreboard_payload("", "soccer/ita.1")
         finally:
@@ -1036,9 +1036,9 @@ class TestSummary(unittest.TestCase):
             {"team": {"id": "103", "displayName": "AC Milan",
                       "abbreviation": "MIL", "shortDisplayName": "Milan",
                       "slug": "ac-milan", "location": "Milan",
-                      "logos": [{"href": "https://x/103.png",
+                      "logos": [{"href": "https://a.espncdn.com/i/teamlogos/103.png",
                                  "rel": ["full", "default"]},
-                                {"href": "https://x/103-dark.png",
+                                {"href": "https://a.espncdn.com/i/teamlogos/103-dark.png",
                                  "rel": ["full", "dark"]}]}}]}]}]}
         fs.teams_cache_path = lambda: "/tmp/live-scores-test-teams.json"
         try:
@@ -1051,7 +1051,7 @@ class TestSummary(unittest.TestCase):
         self.assertEqual(len(out["teams"]), 1)
         team = out["teams"][0]
         self.assertEqual(team["id"], "103")
-        self.assertEqual(team["logo"], "https://x/103.png")
+        self.assertEqual(team["logo"], "https://a.espncdn.com/i/teamlogos/103.png")
         self.assertIn("milan", team["tokens"])
         self.assertIn("mil", team["tokens"])
 
@@ -1093,7 +1093,13 @@ class TestSummary(unittest.TestCase):
         calls = {"n": 0}
 
         class FakeResp:
-            def read(self):
+            def __init__(self):
+                self.sent = False
+
+            def read(self, n=-1):
+                if self.sent:
+                    return b""
+                self.sent = True
                 return b'{"ok": true}'
 
             def __enter__(self):
@@ -1111,7 +1117,7 @@ class TestSummary(unittest.TestCase):
 
         fs.urllib.request.urlopen = flaky
         try:
-            self.assertEqual(fs.http_get_json("https://x.test/y"), {"ok": True})
+            self.assertEqual(fs.http_get_json("https://site.api.espn.com/apis/site/v2/sports/soccer/ita.1/scoreboard"), {"ok": True})
         finally:
             fs.urllib.request.urlopen = real_urlopen
         self.assertEqual(calls["n"], 3)

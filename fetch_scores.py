@@ -17,16 +17,334 @@ Usage:
 import argparse
 import concurrent.futures as futures
 import datetime as dt
+import hashlib
 import json
 import os
 import re
+import socket
+import stat
 import sys
+import tempfile
+import threading
 import time
 import unicodedata
+import urllib.error
+import urllib.parse
 import urllib.request
 
 API = "https://site.api.espn.com/apis/site/v2/sports"
 REQ_TIMEOUT = 12
+
+# --------------------------------------------------------------- fetch guards
+# Every ESPN response is read in chunks and stopped at a hard byte cap, under
+# one wall-clock deadline that covers retries, redirects and parsing. The
+# provider API and the image CDN have separate host allowlists: a redirect may
+# only stay inside the list it started in, and plain http is never accepted.
+API_HOSTS = frozenset({"site.api.espn.com"})
+# ESPN serves every team logo from its image CDN. Exact host match: a suffix
+# rule would also accept "evil-espncdn.com", so no suffix is used.
+LOGO_HOSTS = frozenset({"a.espncdn.com"})
+MAX_REDIRECTS = 3
+MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+MAX_LOGO_BYTES = 2 * 1024 * 1024
+# The helper's stdout is parsed by QML in one piece: cap it too, so no hostile
+# or broken payload can make the shell accumulate an unbounded string.
+MAX_OUTPUT_BYTES = 1024 * 1024
+FETCH_DEADLINE = 20.0
+READ_CHUNK = 65536
+USER_AGENT = "omarchy-live-scores/1.6.2"
+
+
+class FetchError(Exception):
+    """A bounded fetch failed in a way the UI can explain."""
+
+
+class ResponseTooLarge(FetchError):
+    """The response crossed the byte cap; it was never fully buffered."""
+
+
+class FetchDeadline(FetchError):
+    """The total fetch+parse deadline expired."""
+
+
+class BlockedURL(FetchError):
+    """A URL or a redirect left the approved scheme/host allowlist."""
+
+
+def url_host(url):
+    """Lowercase hostname of a URL, or "" when it cannot be parsed."""
+    try:
+        return (urllib.parse.urlsplit(str(url)).hostname or "").lower()
+    except Exception:
+        return ""
+
+
+def url_is_allowed(url, allowed_hosts):
+    """True only for https on an exact allowlisted host and the default port."""
+    try:
+        parts = urllib.parse.urlsplit(str(url))
+        if parts.scheme.lower() != "https":
+            return False
+        if parts.username or parts.password:
+            return False
+        if parts.port not in (None, 443):
+            return False
+    except Exception:
+        return False
+    return (parts.hostname or "").lower() in allowed_hosts
+
+
+def validate_url(url, allowed_hosts, what="url"):
+    """Return url, or raise BlockedURL with a user-readable reason."""
+    if not url_is_allowed(url, allowed_hosts):
+        host = url_host(url) or "?"
+        reason = "non-https" if not str(url).lower().startswith("https://") else host
+        raise BlockedURL("refused {}: {}".format(what, str(reason)[:80]))
+    return url
+
+
+# The redirect allowlist is per thread because fetches run in a thread pool.
+# Each hop is validated BEFORE the next request is made; the hop counter lives
+# in the same context so the limit covers the whole chain and every redirect
+# shares the one deadline of its fetch.
+_redirect_state = threading.local()
+
+
+class _AllowlistRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse any redirect that leaves the approved scheme/host set."""
+
+    # Constant: the per-request hop budget lives in _redirect_state, never on
+    # this shared instance (up to six pool threads use it at once).
+    max_redirections = MAX_REDIRECTS
+    max_repeats = MAX_REDIRECTS
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        state = getattr(_redirect_state, "state", None)
+        hosts = (state or {}).get("hosts", API_HOSTS)
+        validate_url(newurl, hosts, "redirect")
+        if state is not None:
+            # One deadline for the whole chain: a redirect never restarts it.
+            deadline_at = state.get("deadline")
+            if deadline_at is not None and time.monotonic() > deadline_at:
+                raise FetchDeadline("redirect deadline exceeded")
+            state["hops"] = state.get("hops", 0) + 1
+            if state["hops"] > MAX_REDIRECTS:
+                raise BlockedURL("too many redirects (limit {})".format(MAX_REDIRECTS))
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_AllowlistRedirectHandler())
+# Keep the stdlib call surface (`urllib.request.urlopen`) so the existing test
+# seam still works, while every request goes through the validating opener.
+urllib.request.install_opener(_OPENER)
+
+
+def _read_some(response, size, deadline_at):
+    """One incremental read: read1 returns as soon as any bytes arrive.
+
+    A plain read(n) blocks until n bytes or EOF, so a server dripping a byte
+    every few seconds kept the read alive past the total deadline. read1 lets
+    read_capped check the deadline between individual chunks; the socket
+    timeout is additionally clamped to one second (or the deadline, if less)
+    so a silent socket cannot sit in a read either. Fall back to read(n) for
+    response stubs without read1.
+    """
+    try:
+        remaining = deadline_at - time.monotonic()
+        sock = response.fp.raw._sock
+        sock.settimeout(max(0.05, min(1.0, remaining)))
+    except Exception:
+        pass
+    read1 = getattr(response, "read1", None)
+    if callable(read1):
+        return read1(size)
+    return response.read(size)
+
+
+def _socket_for(response):
+    """Best-effort access to the socket behind an HTTPResponse."""
+    for path in (("fp", "raw", "_sock"), ("_fp", "fp", "raw", "_sock")):
+        obj = response
+        try:
+            for attr in path:
+                obj = getattr(obj, attr)
+            return obj
+        except Exception:
+            continue
+    return None
+
+
+def _arm_watchdog(response, deadline_at):
+    """Shut the socket down at deadline_at, even inside a chunked read.
+
+    `read1` is incremental for ordinary bodies, but for
+    `Transfer-Encoding: chunked` CPython reads the chunk-size line with
+    `fp.readline()`; a drip keeps each individual socket read under an idle
+    timeout and never returns to the loop that checks the deadline. The
+    watchdog is the wall clock: at the deadline it shuts the socket down, the
+    blocked read raises, and read_capped reports FetchDeadline.
+    """
+    sock = _socket_for(response)
+    state = {"fired": False}
+
+    def trip():
+        state["fired"] = True
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+            try:
+                sock.close()
+            except Exception:
+                pass
+            return
+        # Response stubs without a reachable socket: closing the response is
+        # the best available way to break a read still blocked in it.
+        try:
+            response.close()
+        except Exception:
+            pass
+
+    timer = threading.Timer(max(0.0, deadline_at - time.monotonic()), trip)
+    timer.daemon = True
+    timer.start()
+    return timer, state
+
+
+def read_capped(response, max_bytes, deadline_at, what="response"):
+    """Read response in chunks, stopping at max_bytes without buffering more."""
+    watchdog, state = _arm_watchdog(response, deadline_at)
+    try:
+        buf = bytearray()
+        while True:
+            if time.monotonic() > deadline_at:
+                raise FetchDeadline("{} deadline exceeded".format(what))
+            remaining = max_bytes - len(buf)
+            # Ask for at most one byte past the cap: enough to detect it,
+            # never enough to read the rest of a hostile body.
+            try:
+                chunk = _read_some(response, min(READ_CHUNK, remaining + 1),
+                                   deadline_at)
+            except socket.timeout:
+                raise FetchDeadline("{} deadline exceeded".format(what))
+            except Exception:
+                if (state and state["fired"]) or time.monotonic() >= deadline_at:
+                    raise FetchDeadline("{} deadline exceeded".format(what))
+                raise
+            if not chunk:
+                break
+            if time.monotonic() > deadline_at:
+                raise FetchDeadline("{} deadline exceeded".format(what))
+            if not isinstance(chunk, (bytes, bytearray)):
+                chunk = str(chunk).encode("utf-8", "replace")
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                raise ResponseTooLarge(
+                    "{} too large (limit {} bytes)".format(what, max_bytes))
+        if time.monotonic() > deadline_at:
+            raise FetchDeadline("{} deadline exceeded".format(what))
+        return bytes(buf)
+    finally:
+        if watchdog is not None:
+            watchdog.cancel()
+
+
+def _open_with_deadline(request, deadline_at):
+    """Open a URL under the wall-clock deadline, DNS and connect included.
+
+    `urlopen(..., timeout=...)` bounds socket operations, but a stalled
+    getaddrinfo/connect runs outside it. The call therefore runs in a daemon
+    thread and is joined only until the deadline; a response that arrives
+    after we gave up is closed instead of leaking.
+    """
+    remaining = deadline_at - time.monotonic()
+    if remaining <= 0:
+        raise FetchDeadline("fetch deadline exceeded")
+    result = {}
+    cancel = threading.Event()
+
+    def worker():
+        try:
+            resp = urllib.request.urlopen(
+                request, timeout=min(REQ_TIMEOUT, remaining))
+            if cancel.is_set():
+                resp.close()
+            else:
+                result["resp"] = resp
+        except Exception as exc:
+            result["error"] = exc
+
+    thread = threading.Thread(target=worker, daemon=True,
+                              name="live-scores-open")
+    thread.start()
+    thread.join(remaining)
+    if thread.is_alive():
+        cancel.set()
+        late = result.pop("resp", None)
+        if late is not None:
+            try:
+                late.close()
+            except Exception:
+                pass
+        raise FetchDeadline("fetch deadline exceeded")
+    if time.monotonic() > deadline_at:
+        resp = result.pop("resp", None)
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
+        raise FetchDeadline("fetch deadline exceeded")
+    if "error" in result:
+        raise result["error"]
+    resp = result.get("resp")
+    if resp is None:
+        raise FetchError("fetch failed: no response")
+    return resp
+
+
+def _http_get(url, allowed_hosts=None, max_bytes=None, tries=1, deadline=None):
+    """GET an allowlisted https URL under a byte cap and one total deadline."""
+    hosts = API_HOSTS if allowed_hosts is None else frozenset(allowed_hosts)
+    cap = MAX_RESPONSE_BYTES if max_bytes is None else int(max_bytes)
+    attempts = max(1, int(tries))
+    # `deadline` is an absolute time.monotonic() value; tests inject one.
+    deadline_at = time.monotonic() + FETCH_DEADLINE if deadline is None else deadline
+    validate_url(url, hosts, "request")
+    last = None
+    for attempt in range(attempts):
+        remaining = deadline_at - time.monotonic()
+        if remaining <= 0:
+            raise FetchDeadline("fetch deadline exceeded")
+        state = {"hosts": hosts, "hops": 0, "deadline": deadline_at}
+        _redirect_state.state = state
+        try:
+            request = urllib.request.Request(
+                url, headers={"User-Agent": USER_AGENT})
+            resp = _open_with_deadline(request, deadline_at)
+            try:
+                return read_capped(resp, cap, deadline_at, "response")
+            finally:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+        except FetchError:
+            # A guard fired: retrying cannot make an oversized body smaller or
+            # a refused redirect approved, so fail with the clean reason.
+            raise
+        except Exception as exc:
+            last = exc
+            if deadline_at - time.monotonic() <= 0:
+                raise FetchDeadline("fetch deadline exceeded")
+            if attempt + 1 < attempts:
+                pause = min(1 + attempt, max(0.0, deadline_at - time.monotonic()))
+                if pause > 0:
+                    time.sleep(pause)
+        finally:
+            _redirect_state.state = None
+    raise last
 
 LEAGUES = {
     "soccer/ita.1": "Serie A",
@@ -410,16 +728,152 @@ def fold(text):
 
 
 def http_get_json(url, tries=3):
-    last = None
-    for attempt in range(tries):
+    deadline_at = time.monotonic() + FETCH_DEADLINE
+    raw = _http_get(url, allowed_hosts=API_HOSTS,
+                    max_bytes=MAX_RESPONSE_BYTES, tries=tries,
+                    deadline=deadline_at)
+    # The deadline covers parsing too: a body that fit the byte cap but left
+    # no time to parse must fail visibly instead of running past the budget.
+    if time.monotonic() > deadline_at:
+        raise FetchDeadline("parse deadline exceeded")
+    data = json.loads(raw.decode("utf-8", "replace"))
+    if time.monotonic() > deadline_at:
+        raise FetchDeadline("parse deadline exceeded")
+    return data
+
+
+def http_get_bytes(url, allowed_hosts=None, max_bytes=None, tries=1):
+    """GET image bytes from an allowlisted https host, redirects included."""
+    hosts = LOGO_HOSTS if allowed_hosts is None else allowed_hosts
+    cap = MAX_LOGO_BYTES if max_bytes is None else max_bytes
+    return _http_get(url, allowed_hosts=hosts, max_bytes=cap, tries=tries)
+
+
+def approved_logo(url, allowed_hosts=None):
+    """The URL only when it points at the approved image CDN, else ""."""
+    hosts = LOGO_HOSTS if allowed_hosts is None else allowed_hosts
+    if not isinstance(url, str):
+        return ""
+    return url if url_is_allowed(url, hosts) else ""
+
+
+def logo_cache_dir():
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    return os.path.join(base, "omarchy-live-scores", "logos")
+
+
+def logo_cache_path(url):
+    digest = hashlib.sha256(str(url).encode("utf-8")).hexdigest()
+    return os.path.join(logo_cache_dir(), digest + ".img")
+
+
+def fetch_logo_to_cache(url, allowed_hosts=None, max_bytes=None):
+    """Fetch an allowlisted logo through the validating redirect path.
+
+    Qt's Image loader follows redirects itself, so the panel never hands it a
+    remote URL: this writes the validated bytes to a cache file and QML reads
+    only that local file. Reuses a regular cached file when one is present.
+    """
+    hosts = LOGO_HOSTS if allowed_hosts is None else allowed_hosts
+    cap = MAX_LOGO_BYTES if max_bytes is None else int(max_bytes)
+    validate_url(url, hosts, "logo")
+    path = logo_cache_path(url)
+    try:
+        info = os.lstat(path)
+        if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= cap:
+            return path
+    except OSError:
+        pass
+    data = http_get_bytes(url, allowed_hosts=hosts, max_bytes=cap, tries=1)
+    if not data:
+        raise FetchError("empty logo response")
+    directory = logo_cache_dir()
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(directory, 0o700)
+    except OSError:
+        pass
+    fd = None
+    tmp = ""
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".logo-", dir=directory)
+        with os.fdopen(fd, "wb") as fh:
+            fd = None
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+        tmp = ""
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return path
+
+
+def logo_payload(url):
+    """The one JSON document `--logo` prints for QML."""
+    try:
+        path = fetch_logo_to_cache(url)
+        return {"url": str(url)[:2048], "path": path, "error": ""}
+    except Exception as exc:
+        return {"url": str(url)[:2048], "path": "",
+                "error": str(exc)[:120] or "logo-failed"}
+
+
+LOGO_FILENAME = re.compile(r"^[0-9a-f]{64}\.img$")
+
+
+def prune_logo_cache(max_files=200, max_age_seconds=7 * 24 * 3600):
+    """Keep the logo cache bounded. Called when the panel opens.
+
+    Only our sha256-named regular files are touched; a symlink, a directory or
+    any other name in the cache dir is left alone.
+    """
+    directory = logo_cache_dir()
+    removed = 0
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        os.chmod(directory, 0o700)
+    except OSError as exc:
+        return {"removed": 0, "error": str(exc)[:120]}
+    entries = []
+    try:
+        names = os.listdir(directory)
+    except OSError as exc:
+        return {"removed": 0, "error": str(exc)[:120]}
+    now = time.time()
+    for name in names:
+        if not LOGO_FILENAME.match(name):
+            continue
+        path = os.path.join(directory, name)
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "omarchy-live-scores/1.5.0"})
-            with urllib.request.urlopen(req, timeout=REQ_TIMEOUT) as resp:
-                return json.loads(resp.read().decode("utf-8", "replace"))
-        except Exception as exc:
-            last = exc
-            time.sleep(1 + attempt)
-    raise last
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        if now - info.st_mtime > max_age_seconds:
+            try:
+                os.unlink(path)
+                removed += 1
+            except OSError:
+                pass
+            continue
+        entries.append((info.st_mtime, path))
+    entries.sort()
+    for _, path in entries[:-max_files] if len(entries) > max_files else []:
+        try:
+            os.unlink(path)
+            removed += 1
+        except OSError:
+            pass
+    return {"removed": removed, "error": ""}
 
 
 def parse_favorites(raw):
@@ -478,7 +932,7 @@ def competitor_info(comp):
         "name": str(team.get("displayName", "?"))[:80],
         "abbr": str(team.get("abbreviation", "?"))[:16],
         "score": str(comp.get("score", "0"))[:12],
-        "logo": logo if str(logo).startswith("https://") else "",
+        "logo": approved_logo(logo),
         "winner": bool(comp.get("winner")),
     }
 
@@ -532,12 +986,20 @@ def normalize_event(league, event):
     return match
 
 
-def fetch_league_board(league, date=None):
+def fetch_league_board(league, date=None, errors=None):
     url = "{}/{}/scoreboard".format(API, league)
     if date:
         url += "?dates=" + date
     try:
         data = http_get_json(url)
+    except FetchError as exc:
+        # A guard fired (byte cap, deadline, redirect). Keep the other leagues
+        # and surface the reason in the payload so the bar is not silently
+        # stale for the whole session.
+        sys.stderr.write("live-scores: {} {}: {}\n".format(league, date or "", exc))
+        if errors is not None:
+            errors.append(str(exc))
+        return league, []
     except Exception as exc:  # network down: that league is skipped, others stay
         sys.stderr.write("live-scores: {} {}: {}\n".format(league, date or "", exc))
         return league, []
@@ -550,7 +1012,7 @@ def fetch_league_board(league, date=None):
     return league, events
 
 
-def fetch_news(league, limit=6):
+def fetch_news(league, limit=6, errors=None):
     try:
         data = http_get_json("{}/{}/news?limit={}".format(API, league, limit))
         out = []
@@ -565,6 +1027,11 @@ def fetch_news(league, limit=6):
                 "league": LEAGUES.get(league, league),
             })
         return out
+    except FetchError as exc:
+        sys.stderr.write("live-scores news {}: {}\n".format(league, exc))
+        if errors is not None:
+            errors.append(str(exc))
+        return []
     except Exception as exc:
         sys.stderr.write("live-scores news {}: {}\n".format(league, exc))
         return []
@@ -598,8 +1065,10 @@ def scoreboard_payload(favorites_raw, leagues_raw, now=None):
     jobs = board_jobs(leagues)
 
     boards = {}
+    guard_errors = []
     with futures.ThreadPoolExecutor(max_workers=min(6, len(jobs))) as pool:
-        for league, matches in pool.map(lambda j: fetch_league_board(*j), jobs):
+        for league, matches in pool.map(
+                lambda j: fetch_league_board(j[0], j[1], guard_errors), jobs):
             boards.setdefault(league, []).extend(matches)
     # Same match on several days: keep the first occurrence.
     for league in boards:
@@ -647,13 +1116,14 @@ def scoreboard_payload(favorites_raw, leagues_raw, now=None):
             fav_leagues.append(match["league"])
     news = []
     for league in (fav_leagues or ["soccer/ita.1"]):
-        news.extend(fetch_news(league, limit=5))
+        news.extend(fetch_news(league, limit=5, errors=guard_errors))
     news = news[:10]
 
     return {"live": live[:10], "liveTotal": len(live), "upcoming": upcoming[:10],
             "results": results[:10],
             "lastResult": results[0] if results else None,
-            "news": news, "error": ""}
+            "news": news,
+            "error": guard_errors[0][:200] if guard_errors else ""}
 
 
 def box(value):
@@ -931,7 +1401,7 @@ def fetch_league_teams(league):
                     "id": str(team.get("id", "")),
                     "label": str(team.get("displayName", "?")),
                     "league": league,
-                    "logo": logo if logo.startswith("https://") else "",
+                    "logo": approved_logo(logo),
                     "tokens": team_tokens(team),
                 })
     sys.stderr.write("live-scores teams {}: {} sports -> {} teams\n".format(league, n_sports, len(out)))
@@ -998,7 +1468,7 @@ def safe_team(team):
         "id": str(team.get("id", "")),
         "label": label,
         "league": league,
-        "logo": logo if logo.startswith("https://") else "",
+        "logo": approved_logo(logo),
         "tokens": tokens,
     }
 
@@ -1031,16 +1501,48 @@ def merge_teams_cache(leagues, fresh):
     return merged
 
 
+def capped_json(payload, max_bytes=None):
+    """Serialize payload, replacing an oversized document with a clean error.
+
+    The QML side parses stdout in one piece, so the helper must never print
+    more than MAX_OUTPUT_BYTES. A hostile payload that would cross the cap
+    becomes a small, valid document with `error` set instead of a partial
+    JSON string the shell would try to buffer.
+    """
+    limit = MAX_OUTPUT_BYTES if max_bytes is None else max(0, int(max_bytes))
+    try:
+        raw = json.dumps(payload, ensure_ascii=False)
+    except Exception as exc:
+        return json.dumps({"error": "serialize-failed: {}".format(str(exc)[:80])})
+    if len(raw.encode("utf-8")) <= limit:
+        return raw
+    minimal = json.dumps({"error": "output-too-large"}, separators=(",", ":"))
+    sys.stderr.write("live-scores: output too large (limit {} bytes)\n".format(limit))
+    if len(minimal.encode("utf-8")) <= limit:
+        return minimal
+    # Absurdly small cap: keep at least the shortest valid document that fits.
+    for candidate in ("{}", ""):
+        if len(candidate.encode("utf-8")) <= limit:
+            return candidate
+    return ""
+
+
 def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--favorites", default="inter,juventus,milan,napoli,roma")
     parser.add_argument("--leagues", default=",".join(LEAGUES))
     parser.add_argument("--summary", nargs=2, metavar=("LEAGUE", "EVENT_ID"))
     parser.add_argument("--teams", action="store_true")
+    parser.add_argument("--logo", metavar="URL")
+    parser.add_argument("--prune-logos", action="store_true")
     args = parser.parse_args(argv)
 
     try:
-        if args.teams:
+        if args.prune_logos:
+            payload = prune_logo_cache()
+        elif args.logo:
+            payload = logo_payload(args.logo)
+        elif args.teams:
             payload = teams_payload(args.leagues)
         elif args.summary:
             payload = summary_payload(args.summary[0], args.summary[1])
@@ -1049,7 +1551,7 @@ def main(argv):
     except Exception as exc:
         payload = {"live": [], "upcoming": [], "results": [], "news": [],
                    "error": str(exc)[:200]}
-    json.dump(payload, sys.stdout, ensure_ascii=False)
+    sys.stdout.write(capped_json(payload))
     sys.stdout.write("\n")
     return 0
 
