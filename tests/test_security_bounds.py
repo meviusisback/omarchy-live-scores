@@ -8,6 +8,7 @@ import json
 import os
 import stat
 import sys
+import threading
 import tempfile
 import time
 import unittest
@@ -99,6 +100,17 @@ class TestResponseBounds(unittest.TestCase):
             def close(self):
                 pass
 
+        def release_if_watchdog_missing():
+            # Keep the test from hanging forever if the watchdog is deleted;
+            # with the guard in place the watchdog fires long before this.
+            time.sleep(3.0)
+            try:
+                right.close()
+            except Exception:
+                pass
+
+        threading.Thread(target=release_if_watchdog_missing,
+                         daemon=True).start()
         start = time.monotonic()
         try:
             with self.assertRaises(fs.FetchDeadline):
@@ -146,10 +158,10 @@ class TestResponseBounds(unittest.TestCase):
         start = time.monotonic()
         try:
             with self.assertRaises(fs.FetchDeadline):
-                fs._http_get(
-                    "https://site.api.espn.com/apis/site/v2/sports/",
-                    allowed_hosts=fs.API_HOSTS,
-                    deadline=time.monotonic() + 0.08)
+                fs._open_with_deadline(
+                    urllib.request.Request(
+                        "https://site.api.espn.com/apis/site/v2/sports/"),
+                    time.monotonic() + 0.08)
         finally:
             fs.urllib.request.urlopen = real
         self.assertLess(time.monotonic() - start, 0.4,

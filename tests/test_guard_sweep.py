@@ -50,6 +50,22 @@ CASES = [
         "test_slow_response_hits_total_deadline",
     ),
     (
+        "chunked watchdog",
+        "fetch_scores.py",
+        "    timer.start()\n    return timer, state",
+        "    pass  # watchdog removed\n    return timer, state",
+        "test_security_bounds.TestResponseBounds."
+        "test_chunked_drip_hits_deadline_watchdog",
+    ),
+    (
+        "DNS/open deadline",
+        "fetch_scores.py",
+        "    thread.join(remaining)",
+        "    thread.join()",
+        "test_security_bounds.TestResponseBounds."
+        "test_stalled_dns_hits_deadline",
+    ),
+    (
         "redirect validation",
         "fetch_scores.py",
         '        validate_url(newurl, hosts, "redirect")',
