@@ -66,6 +66,22 @@ CASES = [
         "test_stalled_dns_hits_deadline",
     ),
     (
+        "watchdog cancel on every path",
+        "fetch_scores.py",
+        "    finally:\n        if watchdog is not None:\n            watchdog.cancel()",
+        "    finally:\n        pass",
+        "test_security_bounds.TestResponseBounds."
+        "test_watchdog_is_cancelled_on_every_exit_path",
+    ),
+    (
+        "late DNS response closed",
+        "fetch_scores.py",
+        "            if cancel.is_set():\n                resp.close()\n            else:\n                result[\"resp\"] = resp",
+        "            if cancel.is_set():\n                pass\n            else:\n                result[\"resp\"] = resp",
+        "test_security_bounds.TestResponseBounds."
+        "test_late_dns_result_is_closed_and_never_used",
+    ),
+    (
         "redirect validation",
         "fetch_scores.py",
         '        validate_url(newurl, hosts, "redirect")',

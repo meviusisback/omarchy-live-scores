@@ -15,7 +15,7 @@ import unittest
 import urllib.error
 import urllib.request
 
-sys.path.insert(0, "..")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import fetch_scores as fs
 
 
@@ -146,6 +146,109 @@ class TestResponseBounds(unittest.TestCase):
                 {"ok": True})
         finally:
             fs.urllib.request.urlopen = real
+
+    def test_watchdog_holds_the_socket_the_read_blocks_on(self):
+        import socket as socketmod
+
+        left, right = socketmod.socketpair()
+
+        class FakeRaw:
+            _sock = left
+
+        class FakeFp:
+            raw = FakeRaw()
+
+        class Blocking:
+            headers = {}
+            fp = FakeFp()
+
+            def read1(self, n):
+                left.settimeout(None)
+                return left.recv(1)
+
+        resp = Blocking()
+        self.assertIs(fs._socket_for(resp), left,
+                      "watchdog would not hold the socket the read blocks on")
+        timer, state = fs._arm_watchdog(resp, time.monotonic() + 0.08)
+        timer.join(1.0)
+        try:
+            self.assertTrue(state["fired"])
+            self.assertEqual(left.fileno(), -1,
+                             "the watchdog did not close the read socket")
+        finally:
+            left.close()
+            right.close()
+
+    def test_watchdog_is_cancelled_on_every_exit_path(self):
+        class FakeWatchdog:
+            def __init__(self):
+                self.cancelled = 0
+
+            def cancel(self):
+                self.cancelled += 1
+
+        class OneChunk:
+            headers = {}
+
+            def __init__(self, chunks):
+                self.chunks = list(chunks)
+
+            def read1(self, n):
+                if not self.chunks:
+                    return b""
+                item = self.chunks.pop(0)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+        real_arm = fs._arm_watchdog
+        for scenario, response, expected in (
+                ("normal", OneChunk([b"{}"]), None),
+                ("oversized", OneChunk([b"x" * 64]), fs.ResponseTooLarge),
+                ("read-error", OneChunk([RuntimeError("boom")]), RuntimeError)):
+            watchdog = FakeWatchdog()
+            fs._arm_watchdog = lambda resp, deadline, w=watchdog: (
+                w, {"fired": False})
+            try:
+                if expected is None:
+                    fs.read_capped(response, 16, time.monotonic() + 1)
+                else:
+                    with self.assertRaises(expected):
+                        fs.read_capped(response, 16, time.monotonic() + 1)
+            finally:
+                fs._arm_watchdog = real_arm
+            self.assertEqual(watchdog.cancelled, 1,
+                             "%s did not cancel the watchdog" % scenario)
+
+    def test_late_dns_result_is_closed_and_never_used(self):
+        gate = threading.Event()
+        late = {"closed": False}
+
+        class LateResponse:
+            def close(self):
+                late["closed"] = True
+
+        def stalled_then_late(req, timeout=None):
+            gate.wait(2.0)
+            return LateResponse()
+
+        real = fs.urllib.request.urlopen
+        fs.urllib.request.urlopen = stalled_then_late
+        try:
+            with self.assertRaises(fs.FetchDeadline):
+                fs._open_with_deadline(
+                    urllib.request.Request(
+                        "https://site.api.espn.com/apis/site/v2/sports/"),
+                    time.monotonic() + 0.08)
+            gate.set()
+            for _ in range(100):
+                if late["closed"]:
+                    break
+                time.sleep(0.01)
+        finally:
+            fs.urllib.request.urlopen = real
+        self.assertTrue(late["closed"],
+                        "the late response was neither returned nor closed")
 
     def test_stalled_dns_hits_deadline(self):
         real = fs.urllib.request.urlopen
@@ -400,7 +503,8 @@ class TestLogoAllowlist(unittest.TestCase):
             try:
                 path = fs.fetch_logo_to_cache(
                     "https://a.espncdn.com/i/teamlogos/500/103.png")
-                self.assertEqual(open(path, "rb").read(), b"PNGDATA")
+                with open(path, "rb") as fh:
+                    self.assertEqual(fh.read(), b"PNGDATA")
                 self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
                 self.assertEqual(stat.S_IMODE(os.stat(tmp).st_mode), 0o700)
                 self.assertRegex(os.path.basename(path),
