@@ -6,7 +6,9 @@ stdout without a cap.
 """
 import json
 import os
+import stat
 import sys
+import tempfile
 import time
 import unittest
 import urllib.error
@@ -177,12 +179,12 @@ class TestOutputCap(unittest.TestCase):
         self.assertLessEqual(len(out.encode("utf-8")), 200)
         self.assertEqual(json.loads(out)["error"], "output-too-large")
 
-    def test_a_guard_error_reaches_the_payload(self):
+    def test_a_board_guard_error_reaches_the_payload(self):
         real_fetch = fs.http_get_json
         real_news = fs.fetch_news
         fs.http_get_json = lambda url: (_ for _ in ()).throw(
             fs.ResponseTooLarge("response too large (limit 10 bytes)"))
-        fs.fetch_news = lambda league, limit=5: []
+        fs.fetch_news = lambda league, limit=5, errors=None: []
         try:
             out = fs.scoreboard_payload("inter", "soccer/ita.1")
         finally:
@@ -190,12 +192,29 @@ class TestOutputCap(unittest.TestCase):
             fs.fetch_news = real_news
         self.assertIn("too large", out["error"])
 
+    def test_a_news_guard_error_reaches_the_payload(self):
+        real_fetch = fs.http_get_json
+
+        def guarded(url):
+            if "/news" in url:
+                raise fs.ResponseTooLarge("news too large (limit 10 bytes)")
+            return {"events": []}
+
+        fs.http_get_json = guarded
+        try:
+            out = fs.scoreboard_payload("inter", "soccer/ita.1")
+        finally:
+            fs.http_get_json = real_fetch
+        self.assertIn("news too large", out["error"])
+
 
 class TestLogoAllowlist(unittest.TestCase):
     def test_non_approved_origin_is_never_requested(self):
         for url in ("https://evil.example/a.png",
                     "http://a.espncdn.com/a.png",
                     "https://a.espncdn.com.evil.example/a.png",
+                    "https://a.espncdn.com:8443/a.png",
+                    "https://a.espncdn.com@evil.example/a.png",
                     "file:///etc/passwd",
                     "data:image/png;base64,AAAA"):
             self.assertEqual(fs.approved_logo(url), "", url)
@@ -228,6 +247,36 @@ class TestLogoAllowlist(unittest.TestCase):
                              "tokens": ["x"]})
         self.assertEqual(team["logo"], "")
 
+    def test_logo_proxy_writes_validated_bytes_then_reuses_the_cache(self):
+        real_bytes = fs.http_get_bytes
+        real_dir = fs.logo_cache_dir
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            fs.logo_cache_dir = lambda: tmp
+            fs.http_get_bytes = lambda url, **kwargs: (
+                calls.append(url), b"PNGDATA")[1]
+            try:
+                path = fs.fetch_logo_to_cache(
+                    "https://a.espncdn.com/i/teamlogos/500/103.png")
+                self.assertEqual(open(path, "rb").read(), b"PNGDATA")
+                self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+                again = fs.fetch_logo_to_cache(
+                    "https://a.espncdn.com/i/teamlogos/500/103.png")
+                self.assertEqual(again, path)
+            finally:
+                fs.http_get_bytes = real_bytes
+                fs.logo_cache_dir = real_dir
+        self.assertEqual(len(calls), 1, "a cached logo was fetched again")
+
+    def test_logo_proxy_refuses_an_unapproved_url_before_fetching(self):
+        real_bytes = fs.http_get_bytes
+        fs.http_get_bytes = lambda *a, **k: self.fail("logo bytes were fetched")
+        try:
+            with self.assertRaises(fs.BlockedURL):
+                fs.fetch_logo_to_cache("https://evil.example/a.png")
+        finally:
+            fs.http_get_bytes = real_bytes
+
     def test_http_get_bytes_refuses_an_unapproved_host_before_opening(self):
         real = fs.urllib.request.urlopen
 
@@ -252,23 +301,28 @@ class TestPanelGuards(unittest.TestCase):
         with open(path, encoding="utf-8") as fh:
             cls.qml = fh.read()
 
-    def test_every_logo_source_is_allowlist_gated(self):
+    def test_panel_logo_sources_are_gated_but_bar_sources_are_not(self):
         logo_sources = [line.strip() for line in self.qml.splitlines()
                         if "source:" in line and "logo" in line]
         self.assertTrue(logo_sources)
+        panel = [line for line in logo_sources
+                 if "approvedLogoSource" in line]
+        bar = [line for line in logo_sources if "barLogoSource" in line]
+        self.assertEqual(len(panel), 5, panel)
+        self.assertEqual(len(bar), 2, bar)
         for line in logo_sources:
-            self.assertIn("approvedLogoSource", line, line)
+            self.assertTrue("approvedLogoSource" in line
+                            or "barLogoSource" in line, line)
 
-    def test_logo_gate_requires_open_panel(self):
-        self.assertIn('if (!root.opened) return ""', self.qml)
-
-    def test_close_cancels_inflight_logo_requests(self):
-        self.assertIn("onOpenedChanged: if (!root.opened) root.logoEpoch++",
-                      self.qml)
+    def test_panel_gate_is_wired_to_the_panel_open_state(self):
+        self.assertIn("panelOpen: root.opened", self.qml)
+        self.assertIn("return logoCache.source(url, false)", self.qml)
+        self.assertIn("return logoCache.source(url, true)", self.qml)
 
     def test_helper_output_is_capped_in_qml_too(self):
         self.assertIn("maxHelperOutputChars", self.qml)
-        self.assertIn("boardByteGuard", self.qml)
+        self.assertIn("OutputGuard", self.qml)
+        self.assertIn("waitForEnd: false", self.qml)
         self.assertIn("boardProc.signal(9)", self.qml)
 
 

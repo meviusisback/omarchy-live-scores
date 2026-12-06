@@ -31,29 +31,24 @@ Panel {
   // layer and stops a process that crosses the cap anyway. Nothing about a
   // provider payload is allowed to grow without a bound in QML.
   readonly property int maxHelperOutputChars: 1048576
-  // ESPN serves team logos only from its image CDN. Exact host match, no
-  // suffix rule: "evil-espncdn.com" must never pass. A logo is only requested
-  // while the panel is open, and closing it blanks every Image.source, which
-  // cancels the request Qt still has in flight.
-  readonly property var logoHosts: ["a.espncdn.com"]
-  // Bumped on close so every logo binding re-evaluates immediately: the
-  // Image.source becomes "" and Qt cancels any request still in flight.
-  property int logoEpoch: 0
-  onOpenedChanged: if (!root.opened) root.logoEpoch++
+  // Panel logos only when the panel is open; the bar is allowed its two crests
+  // while closed (the finding was the panel loading many logos, not the bar).
   function approvedLogoSource(url) {
-    if (!root.opened) return ""
-    var text = String(url === undefined || url === null ? "" : url)
-    if (text.length === 0 || text.length > 2048) return ""
-    var match = text.match(/^https:\/\/([A-Za-z0-9.-]+)(?:[/:?#]|$)/)
-    if (!match) return ""
-    if (root.logoHosts.indexOf(match[1].toLowerCase()) === -1) return ""
-    // Reading logoEpoch keeps the binding subscribed to close events.
-    if (root.logoEpoch < 0) return ""
-    return text
+    return logoCache.source(url, false)
   }
-  // Bytes buffered by the board helper before its byte guard kills it.
-  property int _boardOutBase: 0
-  property int _boardErrBase: 0
+  function barLogoSource(url) {
+    return logoCache.source(url, true)
+  }
+  function onBoardOverCap() {
+    root.errorText = "output-too-large"
+    root.loading = false
+    boardProc.running = false
+    boardKillTimer.restart()
+  }
+  function onBoardCollectorDone() {
+    boardOutGuard.reset()
+    boardErrGuard.reset()
+  }
 
   // ---------------------------------------------------------------- settings
   readonly property string favSetting: String(setting("favoriteTeams", "inter,milan,juventus,napoli,roma,lazio"))
@@ -314,8 +309,8 @@ Panel {
     if (boardProc.running) return
     // Rebuild the command every run: the process line
     // freezes startup arguments and would ignore new favorites.
-    root._boardOutBase = String(boardOut.text || "").length
-    root._boardErrBase = String(boardErr.text || "").length
+    boardOutGuard.begin()
+    boardErrGuard.begin()
     boardProc.command = ["python3", root.scriptPath(), "--favorites", root.favSetting, "--leagues", root.leaguesSetting]
     boardProc.running = true
   }
@@ -400,7 +395,8 @@ Panel {
     id: boardProc
     stdout: StdioCollector {
       id: boardOut
-      waitForEnd: true
+      // false is required for OutputGuard: data.byteLength updates live.
+      waitForEnd: false
       onStreamFinished: {
         // The helper already caps stdout; keep a second bound here so a
         // tampered helper cannot make this string unbounded either.
@@ -421,10 +417,11 @@ Panel {
     }
     stderr: StdioCollector {
       id: boardErr
-      waitForEnd: true
+      waitForEnd: false
       onStreamFinished: if ((text || "").trim() !== "") console.warn("live-scores:", text.trim().slice(0, 300))
     }
     onExited: function (code) {
+      root.onBoardCollectorDone()
       root.loading = false
       if (code !== 0 && (root.liveMatches || []).length === 0 && root.errorText === "") {
         root.errorText = "fetch-failed-" + code
@@ -433,25 +430,21 @@ Panel {
     }
   }
 
-  // Byte guard for the board helper: poll the collector while the process runs
-  // and stop it once stdout or stderr passes the cap. The baseline recorded at
-  // spawn separates the previous run's stale text from this run's bytes.
-  Timer {
-    id: boardByteGuard
-    interval: 100
-    repeat: true
-    running: boardProc.running
-    onTriggered: {
-      var outLen = String(boardOut.text || "").length
-      var errLen = String(boardErr.text || "").length
-      if ((outLen !== root._boardOutBase && outLen > root.maxHelperOutputChars) ||
-          (errLen !== root._boardErrBase && errLen > root.maxHelperOutputChars)) {
-        root.errorText = "output-too-large"
-        root.loading = false
-        boardProc.running = false
-        boardKillTimer.restart()
-      }
-    }
+  // Byte guards for the board helper. OutputGuard polls the collectors' live
+  // byteLength; with waitForEnd: false those values grow while the process
+  // runs, so crossing the cap really stops (and then kills) the helper.
+  OutputGuard {
+    id: boardOutGuard
+    collector: boardOut
+    cap: root.maxHelperOutputChars
+    onTripped: root.onBoardOverCap()
+  }
+
+  OutputGuard {
+    id: boardErrGuard
+    collector: boardErr
+    cap: root.maxHelperOutputChars
+    onTripped: root.onBoardOverCap()
   }
 
   Timer {
@@ -459,6 +452,12 @@ Panel {
     interval: 2000
     repeat: false
     onTriggered: if (boardProc.running) boardProc.signal(9)
+  }
+
+  LogoCache {
+    id: logoCache
+    helperPath: root.scriptPath()
+    panelOpen: root.opened
   }
 
   Process {
@@ -628,8 +627,8 @@ Panel {
         x: barContent.stateW + barContent.gap
         width: Style.font.body * 1.2
         height: width
-        visible: root.approvedLogoSource(root.barMatch ? root.barMatch.home.logo : "") !== ""
-        source: root.approvedLogoSource(root.barMatch ? root.barMatch.home.logo : "")
+        visible: root.barLogoSource(root.barMatch ? root.barMatch.home.logo : "") !== ""
+        source: root.barLogoSource(root.barMatch ? root.barMatch.home.logo : "")
         fillMode: Image.PreserveAspectFit
         mipmap: true
         cache: true
@@ -655,8 +654,8 @@ Panel {
         x: barScore.x + barScore.implicitWidth + barContent.gap
         width: Style.font.body * 1.2
         height: width
-        visible: root.approvedLogoSource(root.barMatch ? root.barMatch.away.logo : "") !== ""
-        source: root.approvedLogoSource(root.barMatch ? root.barMatch.away.logo : "")
+        visible: root.barLogoSource(root.barMatch ? root.barMatch.away.logo : "") !== ""
+        source: root.barLogoSource(root.barMatch ? root.barMatch.away.logo : "")
         fillMode: Image.PreserveAspectFit
         mipmap: true
         cache: true

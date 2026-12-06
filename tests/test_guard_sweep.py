@@ -63,20 +63,28 @@ CASES = [
         "test_non_approved_origin_is_never_requested",
     ),
     (
+        "QML byte guard",
+        "OutputGuard.qml",
+        "guard.bytes > guard.cap",
+        "false",
+        "test_qml_guard.TestQmlByteGuard."
+        "test_guard_fires_on_a_real_spewing_process",
+    ),
+    (
         "panel-closed gate",
-        "Panel.qml",
-        '    if (!root.opened) return ""',
-        "    if (false) return \"\"",
-        "test_security_bounds.TestPanelGuards."
-        "test_logo_gate_requires_open_panel",
+        "LogoCache.qml",
+        "return cache.approvedHost(url) && (cache.panelOpen || allowWhileClosed)",
+        "return cache.approvedHost(url)",
+        "test_qml_guard.TestLogoCachePolicy."
+        "test_host_gate_port_userinfo_and_panel_closed_policy",
     ),
     (
         "close cancellation",
-        "Panel.qml",
-        "  onOpenedChanged: if (!root.opened) root.logoEpoch++",
-        "  onOpenedChanged: {}",
-        "test_security_bounds.TestPanelGuards."
-        "test_close_cancels_inflight_logo_requests",
+        "LogoCache.qml",
+        "    if (logoProc.running && !cache.activeAllowClosed) {",
+        "    if (false) {",
+        "test_qml_guard.TestLogoCachePolicy."
+        "test_host_gate_port_userinfo_and_panel_closed_policy",
     ),
 ]
 
@@ -84,6 +92,8 @@ CASES = [
 def copy_plugin(destination):
     shutil.copy2(os.path.join(ROOT, "fetch_scores.py"), destination)
     shutil.copy2(os.path.join(ROOT, "Panel.qml"), destination)
+    shutil.copy2(os.path.join(ROOT, "OutputGuard.qml"), destination)
+    shutil.copy2(os.path.join(ROOT, "LogoCache.qml"), destination)
     shutil.copy2(os.path.join(ROOT, "manifest.json"), destination)
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
     shutil.copytree(os.path.join(ROOT, "tests"),

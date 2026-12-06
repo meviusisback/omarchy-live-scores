@@ -17,10 +17,13 @@ Usage:
 import argparse
 import concurrent.futures as futures
 import datetime as dt
+import hashlib
 import json
 import os
 import re
+import stat
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -109,14 +112,12 @@ _redirect_state = threading.local()
 class _AllowlistRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Refuse any redirect that leaves the approved scheme/host set."""
 
+    # Constant: the per-request hop budget lives in _redirect_state, never on
+    # this shared instance (up to six pool threads use it at once).
     max_redirections = MAX_REDIRECTS
     max_repeats = MAX_REDIRECTS
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # Read the constant every hop so a test or a future tuning change can
-        # adjust the limit without rebuilding the opener.
-        self.max_redirections = MAX_REDIRECTS
-        self.max_repeats = MAX_REDIRECTS
         state = getattr(_redirect_state, "state", None)
         hosts = (state or {}).get("hosts", API_HOSTS)
         validate_url(newurl, hosts, "redirect")
@@ -609,6 +610,71 @@ def approved_logo(url, allowed_hosts=None):
     return url if url_is_allowed(url, hosts) else ""
 
 
+def logo_cache_dir():
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    return os.path.join(base, "omarchy-live-scores", "logos")
+
+
+def logo_cache_path(url):
+    digest = hashlib.sha256(str(url).encode("utf-8")).hexdigest()
+    return os.path.join(logo_cache_dir(), digest + ".img")
+
+
+def fetch_logo_to_cache(url, allowed_hosts=None, max_bytes=None):
+    """Fetch an allowlisted logo through the validating redirect path.
+
+    Qt's Image loader follows redirects itself, so the panel never hands it a
+    remote URL: this writes the validated bytes to a cache file and QML reads
+    only that local file. Reuses a regular cached file when one is present.
+    """
+    hosts = LOGO_HOSTS if allowed_hosts is None else allowed_hosts
+    cap = MAX_LOGO_BYTES if max_bytes is None else int(max_bytes)
+    validate_url(url, hosts, "logo")
+    path = logo_cache_path(url)
+    try:
+        info = os.lstat(path)
+        if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= cap:
+            return path
+    except OSError:
+        pass
+    data = http_get_bytes(url, allowed_hosts=hosts, max_bytes=cap, tries=1)
+    if not data:
+        raise FetchError("empty logo response")
+    directory = logo_cache_dir()
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd = None
+    tmp = ""
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".logo-", dir=directory)
+        with os.fdopen(fd, "wb") as fh:
+            fd = None
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+        tmp = ""
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return path
+
+
+def logo_payload(url):
+    """The one JSON document `--logo` prints for QML."""
+    try:
+        path = fetch_logo_to_cache(url)
+        return {"url": str(url)[:2048], "path": path, "error": ""}
+    except Exception as exc:
+        return {"url": str(url)[:2048], "path": "",
+                "error": str(exc)[:120] or "logo-failed"}
+
+
 def parse_favorites(raw):
     return [fold(p.strip()) for p in str(raw or "").replace(";", ",").split(",") if p.strip()]
 
@@ -745,7 +811,7 @@ def fetch_league_board(league, date=None, errors=None):
     return league, events
 
 
-def fetch_news(league, limit=6):
+def fetch_news(league, limit=6, errors=None):
     try:
         data = http_get_json("{}/{}/news?limit={}".format(API, league, limit))
         out = []
@@ -760,6 +826,11 @@ def fetch_news(league, limit=6):
                 "league": LEAGUES.get(league, league),
             })
         return out
+    except FetchError as exc:
+        sys.stderr.write("live-scores news {}: {}\n".format(league, exc))
+        if errors is not None:
+            errors.append(str(exc))
+        return []
     except Exception as exc:
         sys.stderr.write("live-scores news {}: {}\n".format(league, exc))
         return []
@@ -844,7 +915,7 @@ def scoreboard_payload(favorites_raw, leagues_raw, now=None):
             fav_leagues.append(match["league"])
     news = []
     for league in (fav_leagues or ["soccer/ita.1"]):
-        news.extend(fetch_news(league, limit=5))
+        news.extend(fetch_news(league, limit=5, errors=guard_errors))
     news = news[:10]
 
     return {"live": live[:10], "liveTotal": len(live), "upcoming": upcoming[:10],
@@ -1261,10 +1332,13 @@ def main(argv):
     parser.add_argument("--leagues", default=",".join(LEAGUES))
     parser.add_argument("--summary", nargs=2, metavar=("LEAGUE", "EVENT_ID"))
     parser.add_argument("--teams", action="store_true")
+    parser.add_argument("--logo", metavar="URL")
     args = parser.parse_args(argv)
 
     try:
-        if args.teams:
+        if args.logo:
+            payload = logo_payload(args.logo)
+        elif args.teams:
             payload = teams_payload(args.leagues)
         elif args.summary:
             payload = summary_payload(args.summary[0], args.summary[1])

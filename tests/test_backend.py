@@ -276,7 +276,7 @@ class TestPayloadResults(unittest.TestCase):
         self.real_news = fs.fetch_news
         # Injected everywhere a date matters: the suite must not age.
         self.now = dt.datetime(2026, 12, 1, 21, 0, tzinfo=dt.timezone.utc)
-        fs.fetch_news = lambda league, limit=5: []
+        fs.fetch_news = lambda league, limit=5, errors=None: []
 
     def tearDown(self):
         fs.http_get_json = self.real
@@ -731,7 +731,7 @@ class TestSummary(unittest.TestCase):
         real = fs.http_get_json
         real_news = fs.fetch_news
         fs.http_get_json = lambda url: board
-        fs.fetch_news = lambda league, limit=5: []
+        fs.fetch_news = lambda league, limit=5, errors=None: []
         try:
             out = fs.scoreboard_payload("", "soccer/ita.1")
         finally:
@@ -745,7 +745,7 @@ class TestSummary(unittest.TestCase):
         real = fs.http_get_json
         real_news = fs.fetch_news
         fs.http_get_json = lambda url: {"events": events}
-        fs.fetch_news = lambda league, limit=5: []
+        fs.fetch_news = lambda league, limit=5, errors=None: []
         try:
             out = fs.scoreboard_payload("", "soccer/ita.1")
         finally:
@@ -935,7 +935,7 @@ class TestSummary(unittest.TestCase):
         real = fs.http_get_json
         real_news = fs.fetch_news
         fs.http_get_json = lambda url: {"events": events}
-        fs.fetch_news = lambda league, limit=5: []
+        fs.fetch_news = lambda league, limit=5, errors=None: []
         try:
             out = fs.scoreboard_payload("", "soccer/ita.1")
         finally:
