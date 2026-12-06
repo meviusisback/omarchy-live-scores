@@ -71,6 +71,27 @@ class TestResponseBounds(unittest.TestCase):
                              "read did not stop at the cap: %d bytes served"
                              % resp.served)
 
+    def test_drip_read_hits_deadline_mid_stream(self):
+        # read1 returns one byte per call: the old single read(65536) would
+        # have blocked until 64 KiB or EOF, ignoring the deadline entirely.
+        clock = [0.0]
+        real_monotonic = fs.time.monotonic
+        sent = []
+
+        class Drip:
+            def read1(self, n):
+                clock[0] += 2.0
+                sent.append(1)
+                return b"x"
+
+        try:
+            fs.time.monotonic = lambda: clock[0]
+            with self.assertRaises(fs.FetchDeadline):
+                fs.read_capped(Drip(), 65536, deadline_at=5.0)
+        finally:
+            fs.time.monotonic = real_monotonic
+        self.assertLess(len(sent), 10, "read kept going past the deadline")
+
     def test_slow_response_hits_total_deadline(self):
         class Slow:
             def __init__(self):
@@ -247,6 +268,31 @@ class TestLogoAllowlist(unittest.TestCase):
                              "tokens": ["x"]})
         self.assertEqual(team["logo"], "")
 
+    def test_logo_cache_prunes_old_and_extra_files_on_open(self):
+        real_dir = fs.logo_cache_dir
+        with tempfile.TemporaryDirectory() as tmp:
+            fs.logo_cache_dir = lambda: tmp
+            try:
+                names = []
+                for i in range(4):
+                    name = ("%064x" % i) + ".img"
+                    path = os.path.join(tmp, name)
+                    with open(path, "wb") as fh:
+                        fh.write(b"x")
+                    os.utime(path, (1000 + i, 1000 + i))
+                    names.append(name)
+                with open(os.path.join(tmp, "keep-me.txt"), "w") as fh:
+                    fh.write("unrelated")
+                result = fs.prune_logo_cache(max_files=2,
+                                             max_age_seconds=10 ** 12)
+                left = set(os.listdir(tmp))
+            finally:
+                fs.logo_cache_dir = real_dir
+        self.assertEqual(result["error"], "")
+        self.assertEqual(result["removed"], 2)
+        self.assertIn("keep-me.txt", left)
+        self.assertEqual(len([n for n in left if n.endswith(".img")]), 2)
+
     def test_logo_proxy_writes_validated_bytes_then_reuses_the_cache(self):
         real_bytes = fs.http_get_bytes
         real_dir = fs.logo_cache_dir
@@ -260,6 +306,9 @@ class TestLogoAllowlist(unittest.TestCase):
                     "https://a.espncdn.com/i/teamlogos/500/103.png")
                 self.assertEqual(open(path, "rb").read(), b"PNGDATA")
                 self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(os.stat(tmp).st_mode), 0o700)
+                self.assertRegex(os.path.basename(path),
+                                 r"^[0-9a-f]{64}\.img$")
                 again = fs.fetch_logo_to_cache(
                     "https://a.espncdn.com/i/teamlogos/500/103.png")
                 self.assertEqual(again, path)
@@ -305,25 +354,26 @@ class TestPanelGuards(unittest.TestCase):
         logo_sources = [line.strip() for line in self.qml.splitlines()
                         if "source:" in line and "logo" in line]
         self.assertTrue(logo_sources)
-        panel = [line for line in logo_sources
-                 if "approvedLogoSource" in line]
-        bar = [line for line in logo_sources if "barLogoSource" in line]
-        self.assertEqual(len(panel), 5, panel)
+        bar = [line for line in logo_sources if ", true)" in line]
+        panel = [line for line in logo_sources if ", true)" not in line]
         self.assertEqual(len(bar), 2, bar)
+        self.assertEqual(len(panel), 5, panel)
         for line in logo_sources:
-            self.assertTrue("approvedLogoSource" in line
-                            or "barLogoSource" in line, line)
+            self.assertIn("root.approvedLogoSource", line, line)
 
-    def test_panel_gate_is_wired_to_the_panel_open_state(self):
-        self.assertIn("panelOpen: root.opened", self.qml)
-        self.assertIn("return logoCache.source(url, false)", self.qml)
-        self.assertIn("return logoCache.source(url, true)", self.qml)
+    def test_logo_rule_is_one_shared_function(self):
+        self.assertIn("function approvedLogoSource(url, allowWhileClosed)", self.qml)
+        self.assertIn('if (!logoCache.approvedHost(url)) return ""', self.qml)
+        self.assertNotIn("barLogoSource", self.qml)
+        self.assertNotIn("logoHosts", self.qml)
 
     def test_helper_output_is_capped_in_qml_too(self):
+        # No unfireable QML byte guard: the helper cap is the bound, plus the
+        # post-hoc slice before JSON.parse.
         self.assertIn("maxHelperOutputChars", self.qml)
-        self.assertIn("OutputGuard", self.qml)
-        self.assertIn("waitForEnd: false", self.qml)
-        self.assertIn("boardProc.signal(9)", self.qml)
+        self.assertNotIn("OutputGuard", self.qml)
+        self.assertIn('waitForEnd: true', self.qml)
+        self.assertIn("JSON.parse(raw", self.qml)
 
 
 if __name__ == "__main__":

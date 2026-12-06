@@ -31,24 +31,22 @@ Panel {
   // layer and stops a process that crosses the cap anyway. Nothing about a
   // provider payload is allowed to grow without a bound in QML.
   readonly property int maxHelperOutputChars: 1048576
-  // Panel logos only when the panel is open; the bar is allowed its two crests
-  // while closed (the finding was the panel loading many logos, not the bar).
-  function approvedLogoSource(url) {
-    return logoCache.source(url, false)
+  // One shared logo rule for the bar and the panel. It never returns a remote
+  // URL: the helper validates and caches the image, and this returns only the
+  // local file it wrote. The host check lives in LogoCache.approvedHost (URL
+  // parser, exact host, https, no userinfo, port 443 only).
+  function approvedLogoSource(url, allowWhileClosed) {
+    if (!logoCache.approvedHost(url)) return ""
+    return logoCache.source(url, allowWhileClosed === true)
   }
-  function barLogoSource(url) {
-    return logoCache.source(url, true)
-  }
-  function onBoardOverCap() {
-    root.errorText = "output-too-large"
-    root.loading = false
-    boardProc.running = false
-    boardKillTimer.restart()
-  }
-  function onBoardCollectorDone() {
-    boardOutGuard.reset()
-    boardErrGuard.reset()
-  }
+  // Panel-only state is only applied while the panel is open, and only for
+  // the open epoch that started the request. The bar state is applied always.
+  property int panelEpoch: 0
+  property bool panelDirty: true
+  property bool teamsDirty: true
+  property int summaryPanelEpoch: 0
+  property int teamsPanelEpoch: 0
+  property int boardPanelEpoch: 0
 
   // ---------------------------------------------------------------- settings
   readonly property string favSetting: String(setting("favoriteTeams", "inter,milan,juventus,napoli,roma,lazio"))
@@ -292,13 +290,13 @@ Panel {
     // the bar must stop showing the result on this click, not 90 s later.
     root.applyDismissed(joined)
     root.persistSetting("dismissedResults", joined)
-    root.refresh()
+    root.requestPanelRefresh()
   }
 
   function saveFavs() {
     root.persistSetting("favoriteTeams", root.pendingFavs.join(","))
     root.favsDirty = false
-    Qt.callLater(root.refresh)
+    Qt.callLater(root.requestPanelRefresh)
   }
 
   function scriptPath() {
@@ -309,25 +307,43 @@ Panel {
     if (boardProc.running) return
     // Rebuild the command every run: the process line
     // freezes startup arguments and would ignore new favorites.
-    boardOutGuard.begin()
-    boardErrGuard.begin()
+    root.boardPanelEpoch = root.panelEpoch
     boardProc.command = ["python3", root.scriptPath(), "--favorites", root.favSetting, "--leagues", root.leaguesSetting]
     boardProc.running = true
   }
 
   function runTeams() {
+    if (!root.opened) {
+      root.teamsDirty = true
+      return
+    }
     if (teamsProc.running) return
+    root.teamsPanelEpoch = root.panelEpoch
     teamsProc.command = ["python3", root.scriptPath(), "--teams", "--leagues", root.leaguesSetting]
     teamsProc.running = true
   }
 
-  // If leagues or favorites change in settings, reload right away:
-  // the team catalog follows leagues, the bar follows favorites.
-  onLeaguesSettingChanged: {
-    root.runTeams()
-    root.refresh()
+  // A settings change while closed must not fetch: mark the panel dirty and
+  // let onOpenedChanged refresh it. The bar's own 90 s tick is separate.
+  function requestPanelRefresh() {
+    root.panelDirty = true
+    if (root.opened) root.refresh()
   }
-  onFavSettingChanged: root.refresh()
+
+  // If leagues or favorites change in settings, reload the panel view right
+  // away only while it is open; the bar tick refreshes the bar on its own.
+  onLeaguesSettingChanged: {
+    root.teamsDirty = true
+    root.panelDirty = true
+    if (root.opened) {
+      root.runTeams()
+      root.refresh()
+    }
+  }
+  onFavSettingChanged: {
+    root.panelDirty = true
+    if (root.opened) root.refresh()
+  }
   // Clearing dismissedResults from the settings should bring the result back
   // without waiting for the next poll.
   // Apply the change now: a dismiss must clear the bar at once, and clearing
@@ -335,12 +351,26 @@ Panel {
   // explicitly avoids reading the still-stale bound property.
   onDismissedSettingChanged: root.applyDismissed(root.dismissedSetting)
 
+  onOpenedChanged: {
+    root.panelEpoch++
+    if (root.opened) {
+      if (root.teamsDirty || (root.teams || []).length === 0) root.runTeams()
+      if (root.panelDirty) root.refresh()
+      if (root.selected) root.refreshSummary()
+    } else {
+      root.summaryQueued = ""
+      root.summaryLoading = false
+    }
+  }
+
   function refreshSummary() {
+    if (!root.opened) return
     if (!root.selected) return
     if (summaryProc.running) {
       root.summaryQueued = String(root.selected.id)
       return
     }
+    root.summaryPanelEpoch = root.panelEpoch
     root.summaryLoading = true
     // Remember which match this summary is for: a late response for a
     // different match must not paint under the current header.
@@ -359,16 +389,26 @@ Panel {
     root.refreshSummary()
   }
 
-  function onBoardData(data) {
+  function onBoardData(data, panelEpoch) {
+    // Bar state: always. The 90 s board poll is the bar's tick and must not
+    // depend on the panel being open.
     root.liveMatches = data.live || []
     root.liveTotal = Number(data.liveTotal !== undefined ? data.liveTotal : (data.live || []).length) || 0
-    root.upcoming = data.upcoming || []
-    root.results = data.results || []
     root.rawLastResult = data.lastResult || null
     root.lastResult = root.usableResult(root.rawLastResult)
-    root.news = data.news || []
     root.errorText = data.error || ""
     root.loading = false
+    if (!root.scoreArmed && !root.loading) root.scoreArmed = true
+    // Panel-only state: only for the open epoch that started this request.
+    // A completion that lands after close (or after a close/reopen) changes
+    // nothing here; the panel refreshes from a new board result when opened.
+    if (!root.opened || panelEpoch !== root.panelEpoch) {
+      root.panelDirty = true
+      return
+    }
+    root.upcoming = data.upcoming || []
+    root.results = data.results || []
+    root.news = data.news || []
     // Keep the match the user picked (live or finished) and refresh its
     // stats; otherwise open on the live match, or on the result that just
     // finished so the panel is never empty when there is something to show.
@@ -381,7 +421,7 @@ Panel {
     if (!sel) sel = root.firstLive || root.lastResult || null
     var changed = !root.selected || (sel && sel.id !== root.selected.id)
     root.selected = sel
-    if (!root.scoreArmed && !root.loading) root.scoreArmed = true
+    root.panelDirty = false
     // A live match keeps refreshing its stats every poll; a finished one is
     // fetched once, when it becomes the selection.
     if (sel && root.tab === "live") {
@@ -395,8 +435,7 @@ Panel {
     id: boardProc
     stdout: StdioCollector {
       id: boardOut
-      // false is required for OutputGuard: data.byteLength updates live.
-      waitForEnd: false
+      waitForEnd: true
       onStreamFinished: {
         // The helper already caps stdout; keep a second bound here so a
         // tampered helper cannot make this string unbounded either.
@@ -408,7 +447,7 @@ Panel {
           return
         }
         try {
-          root.onBoardData(JSON.parse(raw || "{}"))
+          root.onBoardData(JSON.parse(raw || "{}"), root.boardPanelEpoch)
         } catch (e) {
           root.loading = false
           root.errorText = "parse-error"
@@ -417,41 +456,22 @@ Panel {
     }
     stderr: StdioCollector {
       id: boardErr
-      waitForEnd: false
+      waitForEnd: true
       onStreamFinished: if ((text || "").trim() !== "") console.warn("live-scores:", text.trim().slice(0, 300))
     }
     onExited: function (code) {
-      root.onBoardCollectorDone()
       root.loading = false
+      if (code === 0 && root.opened && root.panelDirty) {
+        // The result landed while the panel was opening, so its open epoch
+        // was stale: fetch once for the now-open panel instead of waiting
+        // for the next 90 s bar tick.
+        Qt.callLater(root.refresh)
+      }
       if (code !== 0 && (root.liveMatches || []).length === 0 && root.errorText === "") {
         root.errorText = "fetch-failed-" + code
         console.warn("live-scores: fetch exited with code", code)
       }
     }
-  }
-
-  // Byte guards for the board helper. OutputGuard polls the collectors' live
-  // byteLength; with waitForEnd: false those values grow while the process
-  // runs, so crossing the cap really stops (and then kills) the helper.
-  OutputGuard {
-    id: boardOutGuard
-    collector: boardOut
-    cap: root.maxHelperOutputChars
-    onTripped: root.onBoardOverCap()
-  }
-
-  OutputGuard {
-    id: boardErrGuard
-    collector: boardErr
-    cap: root.maxHelperOutputChars
-    onTripped: root.onBoardOverCap()
-  }
-
-  Timer {
-    id: boardKillTimer
-    interval: 2000
-    repeat: false
-    onTriggered: if (boardProc.running) boardProc.signal(9)
   }
 
   LogoCache {
@@ -466,6 +486,8 @@ Panel {
       waitForEnd: true
       onStreamFinished: {
         root.summaryLoading = false
+        // A completion after close (or after a close/reopen) writes nothing.
+        if (!root.opened || root.summaryPanelEpoch !== root.panelEpoch) return
         // Stale response: the selection changed while it was in flight.
         if (!root.selected || String(root.selected.id) !== root.summaryFor) return
         if (String(text || "").length > root.maxHelperOutputChars) {
@@ -501,6 +523,9 @@ Panel {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        // Teams are panel data: after close, or for another open epoch, the
+        // completion must not write anything.
+        if (!root.opened || root.teamsPanelEpoch !== root.panelEpoch) return
         if (String(text || "").length > root.maxHelperOutputChars) {
           root.teams = []
           console.warn("live-scores: teams output over the cap")
@@ -508,6 +533,7 @@ Panel {
         }
         try {
           root.teams = (JSON.parse(String(text || "").slice(0, root.maxHelperOutputChars) || "{}")).teams || []
+          root.teamsDirty = false
           console.log("live-scores: catalogo", root.teams.length, "squadre per", root.leaguesSetting)
         } catch (e) { root.teams = [] }
       }
@@ -627,8 +653,8 @@ Panel {
         x: barContent.stateW + barContent.gap
         width: Style.font.body * 1.2
         height: width
-        visible: root.barLogoSource(root.barMatch ? root.barMatch.home.logo : "") !== ""
-        source: root.barLogoSource(root.barMatch ? root.barMatch.home.logo : "")
+        visible: root.approvedLogoSource(root.barMatch ? root.barMatch.home.logo : "", true) !== ""
+        source: root.approvedLogoSource(root.barMatch ? root.barMatch.home.logo : "", true)
         fillMode: Image.PreserveAspectFit
         mipmap: true
         cache: true
@@ -654,8 +680,8 @@ Panel {
         x: barScore.x + barScore.implicitWidth + barContent.gap
         width: Style.font.body * 1.2
         height: width
-        visible: root.barLogoSource(root.barMatch ? root.barMatch.away.logo : "") !== ""
-        source: root.barLogoSource(root.barMatch ? root.barMatch.away.logo : "")
+        visible: root.approvedLogoSource(root.barMatch ? root.barMatch.away.logo : "", true) !== ""
+        source: root.approvedLogoSource(root.barMatch ? root.barMatch.away.logo : "", true)
         fillMode: Image.PreserveAspectFit
         mipmap: true
         cache: true

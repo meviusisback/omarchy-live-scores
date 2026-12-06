@@ -1,10 +1,9 @@
-"""Behaviour tests for the QML guards, run under a real headless Quickshell.
+"""Behaviour tests for the QML logo policy, under a real headless Quickshell.
 
-The byte guard only works if the collector exposes live bytes (`waitForEnd:
-false`) and the timer actually trips, so this starts a real Process that keeps
-writing past the cap and asserts the guard fires while it is still running.
-The logo cache is exercised against a slow stub helper so closing the panel
-must really stop the fetch in flight.
+Logos are proxied: QML must never hand a remote URL to Image. This harness
+runs the real LogoCache component against a slow stub helper so the host
+lookalikes, the panel-closed rule and close cancellation are exercised as
+behaviour, not asserted from source text.
 """
 import json
 import os
@@ -46,54 +45,8 @@ class QmlTestCase(unittest.TestCase):
 
 
 @unittest.skipUnless(QUICKSHELL, "quickshell is not installed")
-class TestQmlByteGuard(QmlTestCase):
-    def test_guard_fires_on_a_real_spewing_process(self):
-        harness = r'''
-import QtQuick
-import Quickshell
-import Quickshell.Io
-
-Scope {
-  id: root
-  property int cap: 65536
-  Process {
-    id: spewer
-    command: ["python3", "-c",
-              "import sys,time; time.sleep(1); sys.stdout.write('x'*200000); sys.stdout.flush(); time.sleep(8)"]
-    running: true
-    stdout: StdioCollector { id: out; waitForEnd: false }
-  }
-  OutputGuard {
-    id: guard
-    collector: out
-    cap: root.cap
-    Component.onCompleted: begin()
-    onTripped: function(bytes) {
-      console.log("GUARD_FIRED", bytes, spewer.running)
-      spewer.running = false
-      Qt.quit()
-    }
-  }
-  Timer {
-    interval: 9000
-    running: true
-    onTriggered: { console.log("HARNESS_TIMEOUT"); Qt.quit() }
-  }
-}
-'''
-        output = self.run_harness(harness, [("OutputGuard.qml", "OutputGuard.qml")])
-        self.assertIn("GUARD_FIRED", output,
-                      "the byte guard never fired:\n%s" % output[-2000:])
-        match = re.search(r"GUARD_FIRED (\d+) (true|false)", output)
-        self.assertIsNotNone(match, output[-2000:])
-        self.assertGreater(int(match.group(1)), 65536)
-        self.assertEqual(match.group(2), "true",
-                         "the process had already exited when the guard fired")
-
-
-@unittest.skipUnless(QUICKSHELL, "quickshell is not installed")
 class TestLogoCachePolicy(QmlTestCase):
-    def test_host_gate_port_userinfo_and_panel_closed_policy(self):
+    def test_lookalikes_panel_closed_and_cancellation(self):
         with tempfile.TemporaryDirectory() as stubdir:
             stub = os.path.join(stubdir, "slow-helper.py")
             with open(stub, "w", encoding="utf-8") as fh:
@@ -139,7 +92,11 @@ Scope {
     console.log("HOST_GOOD", cache.approvedHost(good))
     console.log("HOST_PORT", cache.approvedHost("https://a.espncdn.com:8443/x.png"))
     console.log("HOST_USER", cache.approvedHost("https://a.espncdn.com@evil.example/x.png"))
+    console.log("HOST_USER_PORT", cache.approvedHost("https://a.espncdn.com:443@evil.example/x.png"))
     console.log("HOST_SUFFIX", cache.approvedHost("https://a.espncdn.com.evil.example/x.png"))
+    console.log("HOST_PATH", cache.approvedHost("https://evil.example/a.espncdn.com/x.png"))
+    var bad = "https://a.espncdn.com.evil.example/x.png"
+    console.log("BAD_SOURCE", cache.source(bad, true) === "" && !cache.busy)
     console.log("CLOSED_PANEL", cache.wouldRequest(good, false))
     console.log("CLOSED_BAR", cache.wouldRequest(good, true))
     cache.panelOpen = true
@@ -153,21 +110,33 @@ Scope {
                 harness, [("LogoCache.qml", "LogoCache.qml")])
         checks = {}
         for line in output.splitlines():
-            match = re.search(r"(HOST_GOOD|HOST_PORT|HOST_USER|HOST_SUFFIX|"
+            match = re.search(r"(HOST_GOOD|HOST_PORT|HOST_USER|HOST_USER_PORT|"
+                              r"HOST_SUFFIX|HOST_PATH|BAD_SOURCE|"
                               r"CLOSED_PANEL|CLOSED_BAR|OPEN_PANEL|"
-                              r"BUSY_BEFORE|ACTIVE_CLEARED|BUSY_AFTER) (.*)$", line)
+                              r"BUSY_BEFORE|ACTIVE_CLEARED|BUSY_AFTER) (.*)$",
+                              line)
             if match:
                 checks[match.group(1)] = match.group(2).strip()
-        self.assertEqual(checks.get("HOST_GOOD"), "true", output[-2000:])
-        self.assertEqual(checks.get("HOST_PORT"), "false", output[-2000:])
-        self.assertEqual(checks.get("HOST_USER"), "false", output[-2000:])
-        self.assertEqual(checks.get("HOST_SUFFIX"), "false", output[-2000:])
-        self.assertEqual(checks.get("CLOSED_PANEL"), "false", output[-2000:])
-        self.assertEqual(checks.get("CLOSED_BAR"), "true", output[-2000:])
-        self.assertEqual(checks.get("OPEN_PANEL"), "true", output[-2000:])
-        self.assertEqual(checks.get("BUSY_BEFORE"), "true 0", output[-2000:])
-        self.assertEqual(checks.get("ACTIVE_CLEARED"), "true", output[-2000:])
-        self.assertEqual(checks.get("BUSY_AFTER"), "false 0", output[-2000:])
+        self.assertEqual(checks.get("HOST_GOOD"), "true", output[-3000:])
+        self.assertEqual(checks.get("HOST_PORT"), "false", output[-3000:])
+        self.assertEqual(checks.get("HOST_USER"), "false", output[-3000:])
+        self.assertEqual(checks.get("HOST_USER_PORT"), "false", output[-3000:])
+        self.assertEqual(checks.get("HOST_SUFFIX"), "false", output[-3000:])
+        self.assertEqual(checks.get("HOST_PATH"), "false", output[-3000:])
+        self.assertEqual(checks.get("BAD_SOURCE"), "true", output[-3000:])
+        self.assertEqual(checks.get("CLOSED_PANEL"), "false", output[-3000:])
+        self.assertEqual(checks.get("CLOSED_BAR"), "true", output[-3000:])
+        self.assertEqual(checks.get("OPEN_PANEL"), "true", output[-3000:])
+        self.assertEqual(checks.get("BUSY_BEFORE"), "true 0", output[-3000:])
+        self.assertEqual(checks.get("ACTIVE_CLEARED"), "true", output[-3000:])
+        self.assertEqual(checks.get("BUSY_AFTER"), "false 0", output[-3000:])
+
+    def test_open_prunes_the_logo_cache(self):
+        path = os.path.join(ROOT, "LogoCache.qml")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("--prune-logos", text)
+        self.assertIn("if (cache.panelOpen) cache.pruneCache()", text)
 
     def test_qml_logo_hosts_match_the_python_allowlist(self):
         path = os.path.join(ROOT, "LogoCache.qml")

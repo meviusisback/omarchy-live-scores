@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import stat
 import sys
 import tempfile
@@ -138,6 +139,28 @@ _OPENER = urllib.request.build_opener(_AllowlistRedirectHandler())
 urllib.request.install_opener(_OPENER)
 
 
+def _read_some(response, size, deadline_at):
+    """One incremental read: read1 returns as soon as any bytes arrive.
+
+    A plain read(n) blocks until n bytes or EOF, so a server dripping a byte
+    every few seconds kept the read alive past the total deadline. read1 lets
+    read_capped check the deadline between individual chunks; the socket
+    timeout is additionally clamped to one second (or the deadline, if less)
+    so a silent socket cannot sit in a read either. Fall back to read(n) for
+    response stubs without read1.
+    """
+    try:
+        remaining = deadline_at - time.monotonic()
+        sock = response.fp.raw._sock
+        sock.settimeout(max(0.05, min(1.0, remaining)))
+    except Exception:
+        pass
+    read1 = getattr(response, "read1", None)
+    if callable(read1):
+        return read1(size)
+    return response.read(size)
+
+
 def read_capped(response, max_bytes, deadline_at, what="response"):
     """Read response in chunks, stopping at max_bytes without buffering more."""
     buf = bytearray()
@@ -147,7 +170,11 @@ def read_capped(response, max_bytes, deadline_at, what="response"):
         remaining = max_bytes - len(buf)
         # Ask for at most one byte past the cap: enough to detect it, never
         # enough to read the rest of a hostile body.
-        chunk = response.read(min(READ_CHUNK, remaining + 1))
+        try:
+            chunk = _read_some(response, min(READ_CHUNK, remaining + 1),
+                               deadline_at)
+        except socket.timeout:
+            raise FetchDeadline("{} deadline exceeded".format(what))
         if not chunk:
             break
         if time.monotonic() > deadline_at:
@@ -642,6 +669,10 @@ def fetch_logo_to_cache(url, allowed_hosts=None, max_bytes=None):
         raise FetchError("empty logo response")
     directory = logo_cache_dir()
     os.makedirs(directory, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(directory, 0o700)
+    except OSError:
+        pass
     fd = None
     tmp = ""
     try:
@@ -673,6 +704,56 @@ def logo_payload(url):
     except Exception as exc:
         return {"url": str(url)[:2048], "path": "",
                 "error": str(exc)[:120] or "logo-failed"}
+
+
+LOGO_FILENAME = re.compile(r"^[0-9a-f]{64}\.img$")
+
+
+def prune_logo_cache(max_files=200, max_age_seconds=7 * 24 * 3600):
+    """Keep the logo cache bounded. Called when the panel opens.
+
+    Only our sha256-named regular files are touched; a symlink, a directory or
+    any other name in the cache dir is left alone.
+    """
+    directory = logo_cache_dir()
+    removed = 0
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        os.chmod(directory, 0o700)
+    except OSError as exc:
+        return {"removed": 0, "error": str(exc)[:120]}
+    entries = []
+    try:
+        names = os.listdir(directory)
+    except OSError as exc:
+        return {"removed": 0, "error": str(exc)[:120]}
+    now = time.time()
+    for name in names:
+        if not LOGO_FILENAME.match(name):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        if now - info.st_mtime > max_age_seconds:
+            try:
+                os.unlink(path)
+                removed += 1
+            except OSError:
+                pass
+            continue
+        entries.append((info.st_mtime, path))
+    entries.sort()
+    for _, path in entries[:-max_files] if len(entries) > max_files else []:
+        try:
+            os.unlink(path)
+            removed += 1
+        except OSError:
+            pass
+    return {"removed": removed, "error": ""}
 
 
 def parse_favorites(raw):
@@ -1333,10 +1414,13 @@ def main(argv):
     parser.add_argument("--summary", nargs=2, metavar=("LEAGUE", "EVENT_ID"))
     parser.add_argument("--teams", action="store_true")
     parser.add_argument("--logo", metavar="URL")
+    parser.add_argument("--prune-logos", action="store_true")
     args = parser.parse_args(argv)
 
     try:
-        if args.logo:
+        if args.prune_logos:
+            payload = prune_logo_cache()
+        elif args.logo:
             payload = logo_payload(args.logo)
         elif args.teams:
             payload = teams_payload(args.leagues)

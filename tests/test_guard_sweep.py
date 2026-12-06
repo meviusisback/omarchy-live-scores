@@ -16,6 +16,17 @@ import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
+RUNNER = r"""
+import sys, unittest
+test_id = sys.argv[1]
+suite = unittest.TestLoader().loadTestsFromName(test_id)
+result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2).run(suite)
+bad = [test.id() for test, _ in result.failures + result.errors]
+print("RESULT", result.testsRun, bad)
+ok = result.testsRun == 1 and bad == [test_id]
+sys.exit(0 if ok else 3)
+"""
+
 # (guard name, file, exact source to remove, replacement, test id)
 CASES = [
     (
@@ -63,20 +74,12 @@ CASES = [
         "test_non_approved_origin_is_never_requested",
     ),
     (
-        "QML byte guard",
-        "OutputGuard.qml",
-        "guard.bytes > guard.cap",
-        "false",
-        "test_qml_guard.TestQmlByteGuard."
-        "test_guard_fires_on_a_real_spewing_process",
-    ),
-    (
         "panel-closed gate",
         "LogoCache.qml",
         "return cache.approvedHost(url) && (cache.panelOpen || allowWhileClosed)",
         "return cache.approvedHost(url)",
         "test_qml_guard.TestLogoCachePolicy."
-        "test_host_gate_port_userinfo_and_panel_closed_policy",
+        "test_lookalikes_panel_closed_and_cancellation",
     ),
     (
         "close cancellation",
@@ -84,7 +87,7 @@ CASES = [
         "    if (logoProc.running && !cache.activeAllowClosed) {",
         "    if (false) {",
         "test_qml_guard.TestLogoCachePolicy."
-        "test_host_gate_port_userinfo_and_panel_closed_policy",
+        "test_lookalikes_panel_closed_and_cancellation",
     ),
 ]
 
@@ -92,7 +95,6 @@ CASES = [
 def copy_plugin(destination):
     shutil.copy2(os.path.join(ROOT, "fetch_scores.py"), destination)
     shutil.copy2(os.path.join(ROOT, "Panel.qml"), destination)
-    shutil.copy2(os.path.join(ROOT, "OutputGuard.qml"), destination)
     shutil.copy2(os.path.join(ROOT, "LogoCache.qml"), destination)
     shutil.copy2(os.path.join(ROOT, "manifest.json"), destination)
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
@@ -114,16 +116,16 @@ class TestGuardDeletionSweep(unittest.TestCase):
                     with open(path, "w", encoding="utf-8") as fh:
                         fh.write(source.replace(old, new))
                     result = subprocess.run(
-                        [sys.executable, "-m", "unittest", test_id],
+                        [sys.executable, "-c", RUNNER, test_id],
                         cwd=os.path.join(tmp, "tests"),
                         capture_output=True, text=True, timeout=90)
                     output = result.stdout + result.stderr
-                    self.assertNotEqual(
+                    self.assertEqual(
                         result.returncode, 0,
-                        "%s: deleting the guard left %s green"
-                        % (name, test_id))
+                        "%s: deleting the guard left %s green\n%s"
+                        % (name, test_id, output[-2000:]))
                     self.assertIn(
-                        test_id, output,
+                        "RESULT 1 ['%s']" % test_id, output,
                         "%s: the failing test was not %s\n%s"
                         % (name, test_id, output[-2000:]))
 

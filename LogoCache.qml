@@ -25,12 +25,18 @@ Item {
   function approvedHost(url) {
     var text = String(url === undefined || url === null ? "" : url)
     if (text.length === 0 || text.length > 2048) return false
-    // Port is pinned to 443 (or omitted) and a user@ component is rejected:
-    // https://a.espncdn.com:8443/x and https://a.espncdn.com@evil/x must not
-    // pass the first-URL check while the helper rejects them.
-    var match = text.match(/^https:\/\/([A-Za-z0-9.-]+)(?::443)?(?:[/?#]|$)/)
-    if (!match) return false
-    return cache.allowedHosts.indexOf(match[1].toLowerCase()) !== -1
+    // Parse, do not pattern-match: QUrl/URL resolves userinfo and ports, so
+    // https://a.espncdn.com:443@evil.tld/x has hostname "evil.tld" and is
+    // refused. Exact host, https only, no userinfo, port 443 or omitted.
+    try {
+      var parsed = new URL(text)
+      if (parsed.protocol !== "https:") return false
+      if (parsed.username !== "" || parsed.password !== "") return false
+      if (parsed.port !== "" && parsed.port !== "443") return false
+      return cache.allowedHosts.indexOf(parsed.hostname.toLowerCase()) !== -1
+    } catch (e) {
+      return false
+    }
   }
 
   function wouldRequest(url, allowWhileClosed) {
@@ -79,7 +85,15 @@ Item {
     }
   }
 
-  onPanelOpenChanged: if (!cache.panelOpen) cache.cancelPanelRequests()
+  function pruneCache() {
+    if (!cache.panelOpen || cache.helperPath === "") return
+    if (!pruneProc.running) pruneProc.running = true
+  }
+
+  onPanelOpenChanged: {
+    if (cache.panelOpen) cache.pruneCache()
+    else cache.cancelPanelRequests()
+  }
 
   Process {
     id: logoProc
@@ -112,6 +126,17 @@ Item {
       cache.activeUrl = ""
       cache.activeAllowClosed = false
       cache.pump()
+    }
+  }
+
+  // Opening the panel is also the cache-maintenance point: drop old images
+  // and keep the directory bounded. The helper owns the 0700 dir and names.
+  Process {
+    id: pruneProc
+    command: ["python3", cache.helperPath, "--prune-logos"]
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: if ((text || "").trim() !== "") console.warn("live-scores prune:", text.trim().slice(0, 200))
     }
   }
 
