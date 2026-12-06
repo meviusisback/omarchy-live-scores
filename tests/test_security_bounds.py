@@ -50,17 +50,17 @@ class ChunkedResponse:
 
 class TestResponseBounds(unittest.TestCase):
     def setUp(self):
-        self.real_urlopen = fs.urllib.request.urlopen
+        self.real_open = fs._open_url
 
     def tearDown(self):
-        fs.urllib.request.urlopen = self.real_urlopen
+        fs._open_url = self.real_open
 
     def test_oversized_response_aborts_before_full_read(self):
         body = [b"x" * 1024 for _ in range(8)]  # 8 KiB, cap set to 1 KiB
         resp = ChunkedResponse(body)
         real_cap = fs.MAX_RESPONSE_BYTES
         fs.MAX_RESPONSE_BYTES = 1024
-        fs.urllib.request.urlopen = lambda req, timeout=None: resp
+        fs._open_url = lambda req, timeout=None, opener=None: resp
         try:
             with self.assertRaises(fs.ResponseTooLarge):
                 fs.http_get_json(
@@ -136,8 +136,8 @@ class TestResponseBounds(unittest.TestCase):
             def close(self):
                 pass
 
-        real = fs.urllib.request.urlopen
-        fs.urllib.request.urlopen = lambda req, timeout=None: ChunkedBody()
+        real = fs._open_url
+        fs._open_url = lambda req, timeout=None, opener=None: ChunkedBody()
         try:
             self.assertEqual(
                 fs.http_get_json(
@@ -145,7 +145,7 @@ class TestResponseBounds(unittest.TestCase):
                     "soccer/ita.1/scoreboard", tries=1),
                 {"ok": True})
         finally:
-            fs.urllib.request.urlopen = real
+            fs._open_url = real
 
     def test_watchdog_holds_the_socket_the_read_blocks_on(self):
         import socket as socketmod
@@ -228,12 +228,12 @@ class TestResponseBounds(unittest.TestCase):
             def close(self):
                 late["closed"] = True
 
-        def stalled_then_late(req, timeout=None):
+        def stalled_then_late(req, timeout=None, opener=None):
             gate.wait(2.0)
             return LateResponse()
 
-        real = fs.urllib.request.urlopen
-        fs.urllib.request.urlopen = stalled_then_late
+        real = fs._open_url
+        fs._open_url = stalled_then_late
         try:
             with self.assertRaises(fs.FetchDeadline):
                 fs._open_with_deadline(
@@ -246,18 +246,18 @@ class TestResponseBounds(unittest.TestCase):
                     break
                 time.sleep(0.01)
         finally:
-            fs.urllib.request.urlopen = real
+            fs._open_url = real
         self.assertTrue(late["closed"],
                         "the late response was neither returned nor closed")
 
     def test_stalled_dns_hits_deadline(self):
-        real = fs.urllib.request.urlopen
+        real = fs._open_url
 
-        def stalled(req, timeout=None):
+        def stalled(req, timeout=None, opener=None):
             time.sleep(0.5)
             raise OSError("resolver stalled")
 
-        fs.urllib.request.urlopen = stalled
+        fs._open_url = stalled
         start = time.monotonic()
         try:
             with self.assertRaises(fs.FetchDeadline):
@@ -266,7 +266,7 @@ class TestResponseBounds(unittest.TestCase):
                         "https://site.api.espn.com/apis/site/v2/sports/"),
                     time.monotonic() + 0.08)
         finally:
-            fs.urllib.request.urlopen = real
+            fs._open_url = real
         self.assertLess(time.monotonic() - start, 0.4,
                         "urlopen/DNS stall outlived the deadline")
 
@@ -309,7 +309,7 @@ class TestResponseBounds(unittest.TestCase):
             def __exit__(self, *args):
                 return False
 
-        fs.urllib.request.urlopen = lambda req, timeout=None: Slow()
+        fs._open_url = lambda req, timeout=None, opener=None: Slow()
         start = time.monotonic()
         with self.assertRaises(fs.FetchDeadline):
             fs.read_capped(Slow(), 1024, time.monotonic() + 0.02)
@@ -322,7 +322,7 @@ class TestResponseBounds(unittest.TestCase):
         real_deadline = fs.FETCH_DEADLINE
         calls = []
 
-        def opener(req, timeout=None):
+        def opener(req, timeout=None, opener=None):
             calls.append(timeout)
             clock[0] += 4.0
             raise urllib.error.URLError("down")
@@ -331,7 +331,7 @@ class TestResponseBounds(unittest.TestCase):
             fs.time.monotonic = lambda: clock[0]
             fs.time.sleep = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
             fs.FETCH_DEADLINE = 5.0
-            fs.urllib.request.urlopen = opener
+            fs._open_url = opener
             with self.assertRaises(fs.FetchDeadline):
                 fs.http_get_json(
                     "https://site.api.espn.com/apis/site/v2/sports/"
@@ -347,30 +347,27 @@ class TestResponseBounds(unittest.TestCase):
         clock = [10.0]
         real_monotonic = fs.time.monotonic
         req = urllib.request.Request("https://a.espncdn.com/i/x.png")
+        policy = fs._RedirectPolicy(fs.LOGO_HOSTS, 5.0)
+        handler = fs._AllowlistRedirectHandler(policy)
         try:
             fs.time.monotonic = lambda: clock[0]
-            fs._redirect_state.state = {"hosts": fs.LOGO_HOSTS, "hops": 0,
-                                        "deadline": 5.0}
             with self.assertRaises(fs.FetchDeadline):
-                fs._AllowlistRedirectHandler().redirect_request(
+                handler.redirect_request(
                     req, None, 302, "Found", {},
                     "https://a.espncdn.com/i/y.png")
         finally:
             fs.time.monotonic = real_monotonic
-            fs._redirect_state.state = None
 
 
 class TestRedirectAllowlist(unittest.TestCase):
     def setUp(self):
         self.req = urllib.request.Request("https://a.espncdn.com/i/x.png")
-        self.handler = fs._AllowlistRedirectHandler()
-
-    def tearDown(self):
-        fs._redirect_state.state = None
+        self.policy = fs._RedirectPolicy(fs.LOGO_HOSTS, None)
+        self.handler = fs._AllowlistRedirectHandler(self.policy)
 
     def redirect(self, newurl, hosts=None, hops=0):
-        fs._redirect_state.state = {
-            "hosts": hosts or fs.LOGO_HOSTS, "hops": hops, "deadline": None}
+        self.policy.hosts = frozenset(hosts or fs.LOGO_HOSTS)
+        self.policy.hops = hops
         return self.handler.redirect_request(
             self.req, None, 302, "Found", {}, newurl)
 
@@ -390,6 +387,114 @@ class TestRedirectAllowlist(unittest.TestCase):
     def test_approved_redirect_is_followed(self):
         moved = self.redirect("https://a.espncdn.com/i/y.png")
         self.assertEqual(moved.full_url, "https://a.espncdn.com/i/y.png")
+
+
+class OpenedResponse:
+    """The minimum `_open_with_deadline` needs from a response."""
+
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class TestWorkerRedirectPolicy(unittest.TestCase):
+    """The redirect rules must be enforced by the opener inside the worker.
+
+    A policy set in the caller thread used to be invisible to the thread that
+    actually opened the URL, so every test here probes the handler only after
+    `_open_with_deadline` has handed it to its worker.
+    """
+
+    def setUp(self):
+        self.real_open = fs._open_url
+        self.request = urllib.request.Request("https://a.espncdn.com/i/x.png")
+
+    def tearDown(self):
+        fs._open_url = self.real_open
+
+    def policy(self, seconds=5.0):
+        return fs._RedirectPolicy(fs.LOGO_HOSTS,
+                                  time.monotonic() + seconds)
+
+    def test_worker_opener_refuses_a_non_allowlisted_redirect(self):
+        seen = {}
+
+        def worker_open(req, timeout=None, opener=None):
+            seen["thread"] = threading.get_ident()
+            handler = fs._worker_redirect_handler(opener)
+            seen["hosts"] = handler.policy.hosts
+            with self.assertRaises(fs.BlockedURL):
+                handler.redirect_request(
+                    req, None, 302, "Found", {},
+                    "https://evil.example/logo.png")
+            return OpenedResponse()
+
+        fs._open_url = worker_open
+        resp = fs._open_with_deadline(
+            self.request, time.monotonic() + 5, self.policy())
+        resp.close()
+        self.assertNotEqual(seen["thread"], threading.get_ident(),
+                            "the redirect check did not run in the worker")
+        self.assertEqual(seen["hosts"], fs.LOGO_HOSTS)
+
+    def test_worker_opener_refuses_an_over_limit_hop_chain(self):
+        seen = {}
+
+        def worker_open(req, timeout=None, opener=None):
+            handler = fs._worker_redirect_handler(opener)
+            allowed = "https://a.espncdn.com/i/y.png"
+            for _ in range(fs.MAX_REDIRECTS):
+                handler.redirect_request(
+                    req, None, 302, "Found", {}, allowed)
+            with self.assertRaises(fs.BlockedURL):
+                handler.redirect_request(
+                    req, None, 302, "Found", {}, allowed)
+            seen["hops"] = handler.policy.hops
+            return OpenedResponse()
+
+        fs._open_url = worker_open
+        resp = fs._open_with_deadline(
+            self.request, time.monotonic() + 5, self.policy())
+        resp.close()
+        self.assertEqual(seen["hops"], fs.MAX_REDIRECTS + 1,
+                         "the worker did not count the whole hop chain")
+
+    def test_worker_opener_refuses_an_expired_deadline(self):
+        seen = {}
+
+        def worker_open(req, timeout=None, opener=None):
+            handler = fs._worker_redirect_handler(opener)
+            time.sleep(0.06)
+            with self.assertRaises(fs.FetchDeadline):
+                handler.redirect_request(
+                    req, None, 302, "Found", {},
+                    "https://a.espncdn.com/i/y.png")
+            seen["deadline"] = handler.policy.deadline_at
+            return OpenedResponse()
+
+        fs._open_url = worker_open
+        policy = self.policy(0.02)
+        # The outer join deadline is later than the policy's: the redirect is
+        # refused because the policy deadline expired, not because the caller
+        # gave up before the worker started.
+        resp = fs._open_with_deadline(
+            self.request, time.monotonic() + 1.0, policy)
+        resp.close()
+        self.assertEqual(seen["deadline"], policy.deadline_at)
+
+    def test_worker_refuses_an_opener_without_the_policy(self):
+        real_build = fs.urllib.request.build_opener
+        fs.urllib.request.build_opener = (
+            lambda *handlers: urllib.request.OpenerDirector())
+        fs._open_url = lambda req, timeout=None, opener=None: OpenedResponse()
+        try:
+            with self.assertRaises(fs.FetchError):
+                fs._open_with_deadline(
+                    self.request, time.monotonic() + 5, self.policy())
+        finally:
+            fs.urllib.request.build_opener = real_build
 
 
 class TestOutputCap(unittest.TestCase):
@@ -527,17 +632,137 @@ class TestLogoAllowlist(unittest.TestCase):
             fs.http_get_bytes = real_bytes
 
     def test_http_get_bytes_refuses_an_unapproved_host_before_opening(self):
-        real = fs.urllib.request.urlopen
+        real = fs._open_url
 
         def explode(*args, **kwargs):
             raise AssertionError("a request was made to an unapproved host")
 
-        fs.urllib.request.urlopen = explode
+        fs._open_url = explode
         try:
             with self.assertRaises(fs.BlockedURL):
                 fs.http_get_bytes("https://evil.example/a.png")
         finally:
-            fs.urllib.request.urlopen = real
+            fs._open_url = real
+
+
+class TestCacheDirectoryHold(unittest.TestCase):
+    """The logo cache directory must be pinned, not re-resolved by path."""
+
+    def setUp(self):
+        self.real_dir = fs.logo_cache_dir
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.join(self.tmp.name, "plugin-cache")
+        os.mkdir(self.root, 0o700)
+        self.cache = os.path.join(self.root, "logos")
+
+    def tearDown(self):
+        fs.logo_cache_dir = self.real_dir
+        self.tmp.cleanup()
+
+    def make_victim(self):
+        victim = os.path.join(self.tmp.name, "victim")
+        os.mkdir(victim, 0o755)
+        os.chmod(victim, 0o755)
+        return victim
+
+    def old_logo(self, directory, name=None):
+        name = name or ("%064x" % 7) + ".img"
+        path = os.path.join(directory, name)
+        with open(path, "wb") as fh:
+            fh.write(b"x")
+        os.utime(path, (1000, 1000))
+        return name
+
+    def test_prune_refuses_a_cache_directory_that_is_a_symlink(self):
+        victim = self.make_victim()
+        name = self.old_logo(victim)
+        os.symlink(victim, self.cache)
+        fs.logo_cache_dir = lambda: self.cache
+
+        result = fs.prune_logo_cache(max_files=1, max_age_seconds=0)
+
+        self.assertNotEqual(result["error"], "",
+                            "a symlinked cache directory was not refused")
+        self.assertIn("cache", result["error"].lower())
+        self.assertEqual(stat.S_IMODE(os.stat(victim).st_mode), 0o755,
+                         "the chmod followed the symlink into the victim")
+        self.assertTrue(os.path.exists(os.path.join(victim, name)),
+                        "the prune deleted a file outside the plugin root")
+
+    def test_chmod_refuses_a_directory_swapped_after_the_check(self):
+        victim = self.make_victim()
+        os.mkdir(self.cache, 0o700)
+        fs.logo_cache_dir = lambda: self.cache
+        real_bytes = fs.http_get_bytes
+        fs.http_get_bytes = lambda url, **kwargs: b"PNGDATA"
+        real_fchmod = os.fchmod
+        moved = self.cache + "-moved"
+        swapped = {"done": False}
+
+        def swap_then_fchmod(fd, mode):
+            if not swapped["done"]:
+                swapped["done"] = True
+                os.rename(self.cache, moved)
+                os.symlink(victim, self.cache)
+            return real_fchmod(fd, mode)
+
+        os.fchmod = swap_then_fchmod
+        try:
+            with self.assertRaises(fs.CacheDirRefused):
+                fs.fetch_logo_to_cache(
+                    "https://a.espncdn.com/i/teamlogos/500/103.png")
+        finally:
+            os.fchmod = real_fchmod
+            fs.http_get_bytes = real_bytes
+        self.assertTrue(swapped["done"], "the chmod never ran")
+        self.assertEqual(stat.S_IMODE(os.stat(victim).st_mode), 0o755,
+                         "the chmod landed on the symlink target")
+
+    def test_prune_never_unlinks_outside_a_swapped_directory(self):
+        victim = self.make_victim()
+        os.mkdir(self.cache, 0o700)
+        name = self.old_logo(self.cache)
+        self.old_logo(victim, name)
+        fs.logo_cache_dir = lambda: self.cache
+        real_unlink = os.unlink
+        moved = self.cache + "-moved"
+        swapped = {"done": False}
+
+        def swap_then_unlink(path, *args, **kwargs):
+            if not swapped["done"]:
+                swapped["done"] = True
+                os.rename(self.cache, moved)
+                os.symlink(victim, self.cache)
+            return real_unlink(path, *args, **kwargs)
+
+        os.unlink = swap_then_unlink
+        try:
+            result = fs.prune_logo_cache(max_files=1, max_age_seconds=0)
+        finally:
+            os.unlink = real_unlink
+        self.assertTrue(swapped["done"], "the prune never unlinked")
+        self.assertNotEqual(result["error"], "",
+                            "a swapped cache directory was not refused")
+        self.assertTrue(os.path.exists(os.path.join(victim, name)),
+                        "the prune deleted a file outside the plugin root")
+
+    def test_a_legitimate_cache_directory_still_chmods_and_prunes(self):
+        os.mkdir(self.cache, 0o755)
+        name = self.old_logo(self.cache)
+        fs.logo_cache_dir = lambda: self.cache
+        real_bytes = fs.http_get_bytes
+        fs.http_get_bytes = lambda url, **kwargs: b"PNGDATA"
+        try:
+            result = fs.prune_logo_cache(max_files=1, max_age_seconds=0)
+            self.assertEqual(result["removed"], 1)
+            self.assertEqual(result["error"], "")
+            self.assertFalse(os.path.exists(os.path.join(self.cache, name)))
+            path = fs.fetch_logo_to_cache(
+                "https://a.espncdn.com/i/teamlogos/500/103.png")
+            self.assertEqual(stat.S_IMODE(os.stat(self.cache).st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        finally:
+            fs.http_get_bytes = real_bytes
 
 
 class TestPanelGuards(unittest.TestCase):
