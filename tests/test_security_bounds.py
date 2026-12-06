@@ -71,6 +71,90 @@ class TestResponseBounds(unittest.TestCase):
                              "read did not stop at the cap: %d bytes served"
                              % resp.served)
 
+    def test_chunked_drip_hits_deadline_watchdog(self):
+        # A chunked body makes CPython's read1 read the chunk-size line with
+        # fp.readline(); a drip can keep every socket read under an idle
+        # timeout and never return to the deadline checker. The watchdog must
+        # shut the socket down at the wall-clock deadline; this read1 hides
+        # the per-read timeout to prove it is the watchdog that fires.
+        import socket as socketmod
+
+        left, right = socketmod.socketpair()
+
+        class FakeRaw:
+            _sock = left
+
+        class FakeFp:
+            raw = FakeRaw()
+
+        class ChunkedDrip:
+            headers = {"Transfer-Encoding": "chunked"}
+            chunked = True
+            fp = FakeFp()
+
+            def read1(self, n):
+                left.settimeout(None)
+                return left.recv(1)
+
+            def close(self):
+                pass
+
+        start = time.monotonic()
+        try:
+            with self.assertRaises(fs.FetchDeadline):
+                fs.read_capped(ChunkedDrip(), 65536,
+                               time.monotonic() + 0.15)
+        finally:
+            left.close()
+            right.close()
+        self.assertLess(time.monotonic() - start, 0.6,
+                        "chunked drip outlived the watchdog")
+
+    def test_chunked_body_is_read_when_it_does_not_drip(self):
+        class ChunkedBody:
+            headers = {"Transfer-Encoding": "chunked"}
+            chunked = True
+
+            def __init__(self):
+                self.chunks = [b'{"ok": true}', b""]
+
+            def read1(self, n):
+                return self.chunks.pop(0)
+
+            def close(self):
+                pass
+
+        real = fs.urllib.request.urlopen
+        fs.urllib.request.urlopen = lambda req, timeout=None: ChunkedBody()
+        try:
+            self.assertEqual(
+                fs.http_get_json(
+                    "https://site.api.espn.com/apis/site/v2/sports/"
+                    "soccer/ita.1/scoreboard", tries=1),
+                {"ok": True})
+        finally:
+            fs.urllib.request.urlopen = real
+
+    def test_stalled_dns_hits_deadline(self):
+        real = fs.urllib.request.urlopen
+
+        def stalled(req, timeout=None):
+            time.sleep(0.5)
+            raise OSError("resolver stalled")
+
+        fs.urllib.request.urlopen = stalled
+        start = time.monotonic()
+        try:
+            with self.assertRaises(fs.FetchDeadline):
+                fs._http_get(
+                    "https://site.api.espn.com/apis/site/v2/sports/",
+                    allowed_hosts=fs.API_HOSTS,
+                    deadline=time.monotonic() + 0.08)
+        finally:
+            fs.urllib.request.urlopen = real
+        self.assertLess(time.monotonic() - start, 0.4,
+                        "urlopen/DNS stall outlived the deadline")
+
     def test_drip_read_hits_deadline_mid_stream(self):
         # read1 returns one byte per call: the old single read(65536) would
         # have blocked until 64 KiB or EOF, ignoring the deadline entirely.

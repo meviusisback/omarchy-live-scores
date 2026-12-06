@@ -161,33 +161,147 @@ def _read_some(response, size, deadline_at):
     return response.read(size)
 
 
+def _socket_for(response):
+    """Best-effort access to the socket behind an HTTPResponse."""
+    for path in (("fp", "raw", "_sock"), ("_fp", "fp", "raw", "_sock")):
+        obj = response
+        try:
+            for attr in path:
+                obj = getattr(obj, attr)
+            return obj
+        except Exception:
+            continue
+    return None
+
+
+def _arm_watchdog(response, deadline_at):
+    """Shut the socket down at deadline_at, even inside a chunked read.
+
+    `read1` is incremental for ordinary bodies, but for
+    `Transfer-Encoding: chunked` CPython reads the chunk-size line with
+    `fp.readline()`; a drip keeps each individual socket read under an idle
+    timeout and never returns to the loop that checks the deadline. The
+    watchdog is the wall clock: at the deadline it shuts the socket down, the
+    blocked read raises, and read_capped reports FetchDeadline.
+    """
+    sock = _socket_for(response)
+    state = {"fired": False}
+
+    def trip():
+        state["fired"] = True
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+            try:
+                sock.close()
+            except Exception:
+                pass
+            return
+        # Response stubs without a reachable socket: closing the response is
+        # the best available way to break a read still blocked in it.
+        try:
+            response.close()
+        except Exception:
+            pass
+
+    timer = threading.Timer(max(0.0, deadline_at - time.monotonic()), trip)
+    timer.daemon = True
+    timer.start()
+    return timer, state
+
+
 def read_capped(response, max_bytes, deadline_at, what="response"):
     """Read response in chunks, stopping at max_bytes without buffering more."""
-    buf = bytearray()
-    while True:
+    watchdog, state = _arm_watchdog(response, deadline_at)
+    try:
+        buf = bytearray()
+        while True:
+            if time.monotonic() > deadline_at:
+                raise FetchDeadline("{} deadline exceeded".format(what))
+            remaining = max_bytes - len(buf)
+            # Ask for at most one byte past the cap: enough to detect it,
+            # never enough to read the rest of a hostile body.
+            try:
+                chunk = _read_some(response, min(READ_CHUNK, remaining + 1),
+                                   deadline_at)
+            except socket.timeout:
+                raise FetchDeadline("{} deadline exceeded".format(what))
+            except Exception:
+                if (state and state["fired"]) or time.monotonic() >= deadline_at:
+                    raise FetchDeadline("{} deadline exceeded".format(what))
+                raise
+            if not chunk:
+                break
+            if time.monotonic() > deadline_at:
+                raise FetchDeadline("{} deadline exceeded".format(what))
+            if not isinstance(chunk, (bytes, bytearray)):
+                chunk = str(chunk).encode("utf-8", "replace")
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                raise ResponseTooLarge(
+                    "{} too large (limit {} bytes)".format(what, max_bytes))
         if time.monotonic() > deadline_at:
             raise FetchDeadline("{} deadline exceeded".format(what))
-        remaining = max_bytes - len(buf)
-        # Ask for at most one byte past the cap: enough to detect it, never
-        # enough to read the rest of a hostile body.
+        return bytes(buf)
+    finally:
+        if watchdog is not None:
+            watchdog.cancel()
+
+
+def _open_with_deadline(request, deadline_at):
+    """Open a URL under the wall-clock deadline, DNS and connect included.
+
+    `urlopen(..., timeout=...)` bounds socket operations, but a stalled
+    getaddrinfo/connect runs outside it. The call therefore runs in a daemon
+    thread and is joined only until the deadline; a response that arrives
+    after we gave up is closed instead of leaking.
+    """
+    remaining = deadline_at - time.monotonic()
+    if remaining <= 0:
+        raise FetchDeadline("fetch deadline exceeded")
+    result = {}
+    cancel = threading.Event()
+
+    def worker():
         try:
-            chunk = _read_some(response, min(READ_CHUNK, remaining + 1),
-                               deadline_at)
-        except socket.timeout:
-            raise FetchDeadline("{} deadline exceeded".format(what))
-        if not chunk:
-            break
-        if time.monotonic() > deadline_at:
-            raise FetchDeadline("{} deadline exceeded".format(what))
-        if not isinstance(chunk, (bytes, bytearray)):
-            chunk = str(chunk).encode("utf-8", "replace")
-        buf.extend(chunk)
-        if len(buf) > max_bytes:
-            raise ResponseTooLarge(
-                "{} too large (limit {} bytes)".format(what, max_bytes))
+            resp = urllib.request.urlopen(
+                request, timeout=min(REQ_TIMEOUT, remaining))
+            if cancel.is_set():
+                resp.close()
+            else:
+                result["resp"] = resp
+        except Exception as exc:
+            result["error"] = exc
+
+    thread = threading.Thread(target=worker, daemon=True,
+                              name="live-scores-open")
+    thread.start()
+    thread.join(remaining)
+    if thread.is_alive():
+        cancel.set()
+        late = result.pop("resp", None)
+        if late is not None:
+            try:
+                late.close()
+            except Exception:
+                pass
+        raise FetchDeadline("fetch deadline exceeded")
     if time.monotonic() > deadline_at:
-        raise FetchDeadline("{} deadline exceeded".format(what))
-    return bytes(buf)
+        resp = result.pop("resp", None)
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
+        raise FetchDeadline("fetch deadline exceeded")
+    if "error" in result:
+        raise result["error"]
+    resp = result.get("resp")
+    if resp is None:
+        raise FetchError("fetch failed: no response")
+    return resp
 
 
 def _http_get(url, allowed_hosts=None, max_bytes=None, tries=1, deadline=None):
@@ -208,8 +322,14 @@ def _http_get(url, allowed_hosts=None, max_bytes=None, tries=1, deadline=None):
         try:
             request = urllib.request.Request(
                 url, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(request, timeout=min(REQ_TIMEOUT, remaining)) as resp:
+            resp = _open_with_deadline(request, deadline_at)
+            try:
                 return read_capped(resp, cap, deadline_at, "response")
+            finally:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
         except FetchError:
             # A guard fired: retrying cannot make an oversized body smaller or
             # a refused redirect approved, so fail with the clean reason.

@@ -32,12 +32,12 @@ CASES = [
     (
         "response byte cap",
         "fetch_scores.py",
-        '        if len(buf) > max_bytes:\n'
-        '            raise ResponseTooLarge(\n'
-        '                "{} too large (limit {} bytes)".format(what, max_bytes))',
-        '        if False:\n'
-        '            raise ResponseTooLarge(\n'
-        '                "{} too large (limit {} bytes)".format(what, max_bytes))',
+        '            if len(buf) > max_bytes:\n'
+        '                raise ResponseTooLarge(\n'
+        '                    "{} too large (limit {} bytes)".format(what, max_bytes))',
+        '            if False:\n'
+        '                raise ResponseTooLarge(\n'
+        '                    "{} too large (limit {} bytes)".format(what, max_bytes))',
         "test_security_bounds.TestResponseBounds."
         "test_oversized_response_aborts_before_full_read",
     ),
