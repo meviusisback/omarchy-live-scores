@@ -24,10 +24,15 @@ Panel {
 
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   // The surface the slot is drawn on, built only when the bar is one this
-  // plugin can name: not transparent, and at least 0.99 opaque. A clear bar
-  // draws over the wallpaper and a glassy one blends with it, so both stay
-  // alpha 0 here and the marks fall back to the bar ink. Copied with
-  // ActiveMark.js from ente-auth 062144b (BarWidget.qml:37-38).
+  // plugin can name: not transparent, and at least 0.99 opaque. Two cases hide
+  // here and they are not one. A CLEAR bar is detectable — the shell sets
+  // transparent for background "none" (plugins/bar/Bar.qml:841), or a fill is
+  // configured below full alpha — and leaves no nameable surface, so the marks
+  // fall back to the bar ink. A GLASSY bar is not detectable at all: Bar.qml:845
+  // keeps it a separate flag and :126/:2172 paint it at min(alpha, 0.35) while
+  // the facade still reports the theme's opaque background, so this samples a
+  // colour the bar never paints. That is the residue, not a solved case.
+  // Copied with ActiveMark.js from ente-auth 062144b (BarWidget.qml:37-38).
   readonly property color barSurface: bar && !bar.transparent && bar.background.a >= 0.99 ? bar.background : "transparent"
   // Live mark: the theme urgent, walked toward the bar ink until it holds
   // 4.5:1 on that surface (the raw urgent is 1.02:1 on frost's pale bar), and
