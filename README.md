@@ -5,7 +5,7 @@
 **Live scores of your favorite teams in the Omarchy bar — logos, score and clock at a glance, the last result kept on the bar for about a day, or until you dismiss it, FlashScore-style stats, fixtures and news in the panel.**
 
 [![License: MIT](https://img.shields.io/github/license/meviusisback/omarchy-live-scores)](LICENSE)
-![Version](https://img.shields.io/badge/version-1.6.4-blue)
+![Version](https://img.shields.io/badge/version-1.6.5-blue)
 ![Linux](https://img.shields.io/badge/linux-supported-1793d1)
 
 ![Live Scores panel: a finished match with its full-time stats, the Full time block and the FT marker](preview.png)
@@ -20,6 +20,7 @@ Following your teams shouldn't mean keeping a browser tab open. Live Scores puts
 ## Features
 
 - **In the bar** — while a favorite is playing: team logos, score and clock (`INT 2–1 FIO 67'`, `LAL 98–101 BOS Q3 5:23`). The score **pulses** when it changes, in any sport.
+- **Readable on any bar** — the bar glyphs, the clock and the finished `FT` are drawn in the bar's own ink (`barForeground`), and the live mark keeps the theme's red only where that red holds 4.5:1 against the bar surface; where it does not, the mark is the bar ink. A light or clear bar no longer swallows the score. The panel keeps the theme's own text colour, because it sits on its own surface.
 - **Result stays on the bar** — when no match is live, the most recent final stays visible with a ✓ and `FT` / `Final` in the dim colour until about a day after kick-off (the window is kick-off + an estimated match length + 24 h), so an evening game is still there the next morning. The panel opens on it with its full stats. **Right-click the result to dismiss it** when you have seen enough.
 - **Live tab** — score with logos, FlashScore-style stats per sport (soccer: possession, shots, corners, cards; basketball: field goals, rebounds, assists, turnovers; hockey: shots, power play, faceoffs), scoring timeline, and textual play-by-play in English, as provided by ESPN. Lineups follow the sport: **11 starters per side** in soccer, the **starting five with their points** in basketball, and five of that side's forwards in hockey, in the order ESPN lists them (it marks no starters there). Works the same for a finished match.
 - **Upcoming tab** — only your favorites' matches (3 days ahead), plus a **Results** section limited to the finals still inside the window above and not dismissed. With no favorite teams set, the favorites filter is off, so every match in the configured leagues is eligible; the Live, Upcoming and Results lists each show the first ten.

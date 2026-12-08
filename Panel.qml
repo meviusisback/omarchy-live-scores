@@ -5,6 +5,8 @@ import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "ActiveMark.js" as ActiveMark
+import "MarkStates.js" as MarkStates
 
 // Live Scores: favorite teams, live.
 // Bar: logos + score during a live match, a ball otherwise.
@@ -20,9 +22,31 @@ Panel {
   implicitWidth: Math.max(liveItem.implicitWidth, idleButton.implicitWidth)
   implicitHeight: Math.max(liveItem.implicitHeight, idleButton.implicitHeight)
 
-  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
-  readonly property color dim: Qt.darker(foreground, 1.5)
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
+  // The surface the slot is drawn on, built only when the bar is one this
+  // plugin can name: not transparent, and at least 0.99 opaque. Two cases hide
+  // here and they are not one. A CLEAR bar is detectable — the shell sets
+  // transparent for background "none" (plugins/bar/Bar.qml:841), or a fill is
+  // configured below full alpha — and leaves no nameable surface, so the marks
+  // fall back to the bar ink. A GLASSY bar is not detectable at all: Bar.qml:845
+  // keeps it a separate flag and :126/:2172 paint it at min(alpha, 0.35) while
+  // the facade still reports the theme's opaque background, so this samples a
+  // colour the bar never paints. That is the residue, not a solved case.
+  // Copied with ActiveMark.js from ente-auth 062144b (BarWidget.qml:37-38).
+  readonly property color barSurface: bar && !bar.transparent && bar.background.a >= 0.99 ? bar.background : "transparent"
+  // Live mark: the theme urgent, walked toward the bar ink until it holds
+  // 4.5:1 on that surface (the raw urgent is 1.02:1 on frost's pale bar), and
+  // the ink where the surface cannot be sampled. ActiveMark.js, copied
+  // verbatim from ente-auth 062144b.
+  readonly property color barUrgent: ActiveMark.derive(urgent, barForeground, barSurface)
+  // The quiet end of the same change: the ink walked toward the surface, as far
+  // as the floor allows. Same floor and surface rule, in this plugin's own
+  // MarkStates.js, so the reference file stays byte-identical.
+  readonly property color barDim: MarkStates.dimMark(barForeground, barSurface)
+  // Panel text sits on the panel's own surface, not on the bar, so it keeps
+  // the theme foreground and does not follow the bar.
+  readonly property color foreground: Commons.Color.foreground
+  readonly property color dim: Qt.darker(foreground, 1.5)
   readonly property color accent: Commons.Color.accent
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
@@ -623,7 +647,8 @@ Panel {
       height: Math.max(Style.font.body * 1.5, Style.space(22))
 
       // Live: pulsing urgent dot. Finished: a quiet ✓, so a result is never
-      // mistaken for a match still being played.
+      // mistaken for a match still being played. The dot and the clock in this
+      // row carry that state; the colour only decorates it.
       Text {
         id: barCheck
         visible: !root.hasLive
@@ -631,7 +656,7 @@ Panel {
         x: 0
         text: "✓"
         textFormat: Text.PlainText
-        color: root.dim
+        color: root.barDim
         font.family: root.fontFamily
         font.pixelSize: Style.font.caption
         font.bold: true
@@ -644,7 +669,7 @@ Panel {
         width: Style.space(7)
         height: width
         radius: width / 2
-        color: root.urgent
+        color: root.barUrgent
       }
 
       Image {
@@ -668,7 +693,7 @@ Panel {
         transformOrigin: Item.Center
         text: root.barMatch ? root.scoreText(root.barMatch) : ""
         textFormat: Text.PlainText
-        color: root.hasLive ? root.foreground : root.dim
+        color: root.hasLive ? root.barForeground : root.barDim
         font.family: root.fontFamily
         font.pixelSize: Style.font.caption
         font.bold: true
@@ -694,7 +719,7 @@ Panel {
            + (barAwayLogo.visible ? barContent.logoW + barContent.gap : 0)
         text: root.barMatch ? root.liveLabel(root.barMatch) : ""
         textFormat: Text.PlainText
-        color: root.hasLive ? root.urgent : root.dim
+        color: root.hasLive ? root.barUrgent : root.barDim
         font.family: root.fontFamily
         font.pixelSize: Style.font.caption
         font.bold: true
@@ -707,7 +732,7 @@ Panel {
         visible: root.extraLive > 0
         text: "+" + root.extraLive
         textFormat: Text.PlainText
-        color: root.dim
+        color: root.barDim
         font.family: root.fontFamily
         font.pixelSize: Style.font.caption
       }
