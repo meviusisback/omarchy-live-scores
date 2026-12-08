@@ -131,6 +131,63 @@ Scope {
         self.assertEqual(checks.get("ACTIVE_CLEARED"), "true", output[-3000:])
         self.assertEqual(checks.get("BUSY_AFTER"), "false 0", output[-3000:])
 
+    def test_cached_is_a_query_not_a_fetch(self):
+        # The fix for the visible-property binding loop: a binding may read the
+        # cache, and reading it must not enqueue. If cached() enqueued, the
+        # queue would grow on every evaluation (the loop) instead of staying 0.
+        harness = r'''
+import QtQuick
+import Quickshell
+
+Scope {
+  id: root
+  property string good: "https://a.espncdn.com/i/teamlogos/500/103.png"
+  property string bad: "https://a.espncdn.com.evil.example/x.png"
+  LogoCache {
+    id: cache
+    helperPath: "/nonexistent-live-scores-helper.py"
+    panelOpen: true
+  }
+  Item {
+    id: probe
+    property bool vis: cache.cached(root.good, true) !== ""
+    property string src: cache.cached(root.good, true)
+  }
+  Timer {
+    id: settled
+    interval: 250
+    repeat: false
+    onTriggered: {
+      console.log("HIT", probe.vis, probe.src)
+      console.log("QUEUE_AFTER", cache.queue.length, cache.activeUrl === "", cache.busy)
+      Qt.quit()
+    }
+  }
+  Component.onCompleted: {
+    console.log("EMPTY", probe.vis, probe.src === "")
+    console.log("QUEUE_FIRST", cache.queue.length, cache.activeUrl === "", cache.busy)
+    console.log("CLOSED", cache.cached(root.good, false) === "")
+    console.log("LOOKALIKE", cache.cached(root.bad, true) === "")
+    var next = {}
+    next[root.good] = "file:///tmp/logo.png"
+    cache.sources = next
+    settled.start()
+  }
+}
+'''
+        output = self.run_harness(harness, [("LogoCache.qml", "LogoCache.qml")])
+        checks = {}
+        for line in output.splitlines():
+            match = re.search(r"(EMPTY|QUEUE_FIRST|CLOSED|LOOKALIKE|HIT|QUEUE_AFTER) (.*)$", line)
+            if match:
+                checks[match.group(1)] = match.group(2).strip()
+        self.assertEqual(checks.get("EMPTY"), "false true", output[-3000:])
+        self.assertEqual(checks.get("QUEUE_FIRST"), "0 true false", output[-3000:])
+        self.assertEqual(checks.get("CLOSED"), "true", output[-3000:])
+        self.assertEqual(checks.get("LOOKALIKE"), "true", output[-3000:])
+        self.assertEqual(checks.get("HIT"), "true file:///tmp/logo.png", output[-3000:])
+        self.assertEqual(checks.get("QUEUE_AFTER"), "0 true false", output[-3000:])
+
     def test_open_prunes_the_logo_cache(self):
         path = os.path.join(ROOT, "LogoCache.qml")
         with open(path, encoding="utf-8") as fh:
