@@ -5,7 +5,7 @@
 **Live scores of your favorite teams in the Omarchy bar — logos, score and clock at a glance, the last result kept on the bar for about a day, or until you dismiss it, FlashScore-style stats, fixtures and news in the panel.**
 
 [![License: MIT](https://img.shields.io/github/license/meviusisback/omarchy-live-scores)](LICENSE)
-![Version](https://img.shields.io/badge/version-1.6.5-blue)
+![Version](https://img.shields.io/badge/version-1.6.6-blue)
 ![Linux](https://img.shields.io/badge/linux-supported-1793d1)
 
 ![Live Scores panel: a finished match with its full-time stats, the Full time block and the FT marker](preview.png)
@@ -73,7 +73,7 @@ A stdlib-only fetcher (`fetch_scores.py`) polls the ESPN public API (`site.api.e
 
 Both provider and logo responses are read in chunks under a hard byte cap and one absolute deadline, with every redirect hop validated against an exact-host allowlist (HTTPS, no userinfo, port 443 only). A wall-clock watchdog shuts the socket down at the deadline, which also bounds a chunked-body drip that CPython reads through `readline()`, and DNS/connect run inside the same deadline instead of the socket timeout alone. Logos are proxied: `fetch_scores.py --logo` fetches the image through that validation and writes a `0600` cache file under `$XDG_CACHE_HOME/omarchy-live-scores/logos/`, and QML reads only the local file — it never fetches a remote image or follows a redirect. Every cache level from the plugin root down is verified as a real, private directory and held by descriptor before a chmod or prune touches its contents; a symlink or a level owned by another user is refused. The cache is `0700`, sha256-named and pruned when the panel opens. The board poll keeps the bar live while the panel is closed; summary and teams fetches start only while it is open, and their completions are ignored after close. The helper caps its own stdout at 1 MiB and QML keeps a post-hoc byte check; there is no unfireable live-byte guard in the shell.
 
-Verify with `cd tests && python3 -m unittest discover -s . -p 'test_*.py'` — 133 tests, fixtures only, no network (the QML harnesses skip when `quickshell` is absent). Probe the fetcher directly:
+Verify with `cd tests && python3 -m unittest discover -s . -p 'test_*.py'` — 154 tests, fixtures only, no network (the QML harnesses skip when `quickshell` is absent). Probe the fetcher directly:
 
 ```bash
 python3 fetch_scores.py --favorites "inter,milan" --leagues "soccer/ita.1" | head -c 600

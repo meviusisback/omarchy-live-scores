@@ -901,11 +901,15 @@ class TestPanelGuards(unittest.TestCase):
         self.assertEqual(len(bar), 2, bar)
         self.assertEqual(len(panel), 5, panel)
         for line in logo_sources:
-            self.assertIn("root.approvedLogoSource", line, line)
+            self.assertIn("root.cachedLogoSource", line, line)
 
     def test_logo_rule_is_one_shared_function(self):
-        self.assertIn("function approvedLogoSource(url, allowWhileClosed)", self.qml)
+        # Two halves, one rule: cachedLogoSource is the only read (bindings),
+        # requestLogo the only fetch (events).
+        self.assertIn("function cachedLogoSource(url, allowWhileClosed)", self.qml)
         self.assertIn('if (!logoCache.approvedHost(url)) return ""', self.qml)
+        self.assertIn("function requestLogo(url, allowWhileClosed)", self.qml)
+        self.assertIn("logoCache.source(url, allowWhileClosed === true)", self.qml)
         self.assertNotIn("barLogoSource", self.qml)
         self.assertNotIn("logoHosts", self.qml)
 

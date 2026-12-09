@@ -59,9 +59,46 @@ Panel {
   // URL: the helper validates and caches the image, and this returns only the
   // local file it wrote. The host check lives in LogoCache.approvedHost (URL
   // parser, exact host, https, no userinfo, port 443 only).
-  function approvedLogoSource(url, allowWhileClosed) {
+  //
+  // This is a QUERY, for `visible:`/`source:` bindings: it reads the cache and
+  // never fetches. LogoCache.source() is not a query — it enqueues into
+  // cache.queue — so a binding that called it read a property it then wrote:
+  // pump() drains the queue, the binding re-runs, enqueues again, and the shell
+  // logs "Binding loop detected for property visible". Fetches start from
+  // requestLogo(), called by requestLogos() on data/panel events.
+  function cachedLogoSource(url, allowWhileClosed) {
     if (!logoCache.approvedHost(url)) return ""
-    return logoCache.source(url, allowWhileClosed === true)
+    return logoCache.cached(url, allowWhileClosed === true)
+  }
+  // The only way a logo fetch starts. Never call it from a binding.
+  function requestLogo(url, allowWhileClosed) {
+    if (!logoCache.approvedHost(url)) return
+    logoCache.source(url, allowWhileClosed === true)
+  }
+  // Fetch what the current view draws, at the moments it changes: board data
+  // landing, the panel opening, the team search changing. Same logos at the
+  // same moments as the bindings used to request, just outside a binding.
+  function requestLogos() {
+    var bar = root.barMatch
+    if (bar && bar.home && bar.away) {
+      root.requestLogo(bar.home.logo, true)
+      root.requestLogo(bar.away.logo, true)
+    }
+    var i
+    var live = (root.liveMatches || []).slice(0, 10)
+    for (i = 0; i < live.length; i++) {
+      if (!live[i] || !live[i].home || !live[i].away) continue
+      root.requestLogo(live[i].home.logo)
+      root.requestLogo(live[i].away.logo)
+    }
+    var results = (root.visibleResults || []).slice(0, 3)
+    for (i = 0; i < results.length; i++) {
+      if (!results[i] || !results[i].home || !results[i].away) continue
+      root.requestLogo(results[i].home.logo)
+      root.requestLogo(results[i].away.logo)
+    }
+    var hits = root.searchHits || []
+    for (i = 0; i < hits.length; i++) if (hits[i]) root.requestLogo(hits[i].logo)
   }
   // Panel-only state is only applied while the panel is open, and only for
   // the open epoch that started the request. The bar state is applied always.
@@ -375,12 +412,22 @@ Panel {
   // explicitly avoids reading the still-stale bound property.
   onDismissedSettingChanged: root.applyDismissed(root.dismissedSetting)
 
+  // Logo fetches are driven from these events, never from `visible:`/`source:`
+  // bindings. Each one fires exactly when the set of drawn logos can change.
+  onBarMatchChanged: root.requestLogos()
+  onLiveMatchesChanged: root.requestLogos()
+  onVisibleResultsChanged: root.requestLogos()
+  onSearchHitsChanged: root.requestLogos()
+
   onOpenedChanged: {
     root.panelEpoch++
     if (root.opened) {
       if (root.teamsDirty || (root.teams || []).length === 0) root.runTeams()
       if (root.panelDirty) root.refresh()
       if (root.selected) root.refreshSummary()
+      // The panel's lists may already be loaded from the bar poll: fetch their
+      // logos now that the open gate allows panel requests.
+      root.requestLogos()
     } else {
       root.summaryQueued = ""
       root.summaryLoading = false
@@ -678,8 +725,8 @@ Panel {
         x: barContent.stateW + barContent.gap
         width: Style.font.body * 1.2
         height: width
-        visible: root.approvedLogoSource(root.barMatch ? root.barMatch.home.logo : "", true) !== ""
-        source: root.approvedLogoSource(root.barMatch ? root.barMatch.home.logo : "", true)
+        visible: root.cachedLogoSource(root.barMatch ? root.barMatch.home.logo : "", true) !== ""
+        source: root.cachedLogoSource(root.barMatch ? root.barMatch.home.logo : "", true)
         fillMode: Image.PreserveAspectFit
         mipmap: true
         cache: true
@@ -705,8 +752,8 @@ Panel {
         x: barScore.x + barScore.implicitWidth + barContent.gap
         width: Style.font.body * 1.2
         height: width
-        visible: root.approvedLogoSource(root.barMatch ? root.barMatch.away.logo : "", true) !== ""
-        source: root.approvedLogoSource(root.barMatch ? root.barMatch.away.logo : "", true)
+        visible: root.cachedLogoSource(root.barMatch ? root.barMatch.away.logo : "", true) !== ""
+        source: root.cachedLogoSource(root.barMatch ? root.barMatch.away.logo : "", true)
         fillMode: Image.PreserveAspectFit
         mipmap: true
         cache: true
@@ -971,8 +1018,8 @@ Panel {
                       anchors.verticalCenter: parent.verticalCenter
                       width: Style.font.title * 1.4
                       height: width
-                      visible: root.approvedLogoSource(matchBlock.modelData.home.logo) !== ""
-                      source: root.approvedLogoSource(matchBlock.modelData.home.logo)
+                      visible: root.cachedLogoSource(matchBlock.modelData.home.logo) !== ""
+                      source: root.cachedLogoSource(matchBlock.modelData.home.logo)
                       fillMode: Image.PreserveAspectFit
                       mipmap: true
                       cache: true
@@ -990,8 +1037,8 @@ Panel {
                       anchors.verticalCenter: parent.verticalCenter
                       width: Style.font.title * 1.4
                       height: width
-                      visible: root.approvedLogoSource(matchBlock.modelData.away.logo) !== ""
-                      source: root.approvedLogoSource(matchBlock.modelData.away.logo)
+                      visible: root.cachedLogoSource(matchBlock.modelData.away.logo) !== ""
+                      source: root.cachedLogoSource(matchBlock.modelData.away.logo)
                       fillMode: Image.PreserveAspectFit
                       mipmap: true
                       cache: true
@@ -1073,8 +1120,8 @@ Panel {
                         anchors.verticalCenter: parent.verticalCenter
                         width: Style.font.body * 1.2
                         height: width
-                        visible: root.approvedLogoSource(resultBlock.modelData.home.logo) !== ""
-                        source: root.approvedLogoSource(resultBlock.modelData.home.logo)
+                        visible: root.cachedLogoSource(resultBlock.modelData.home.logo) !== ""
+                        source: root.cachedLogoSource(resultBlock.modelData.home.logo)
                         fillMode: Image.PreserveAspectFit
                         mipmap: true
                         cache: true
@@ -1092,8 +1139,8 @@ Panel {
                         anchors.verticalCenter: parent.verticalCenter
                         width: Style.font.body * 1.2
                         height: width
-                        visible: root.approvedLogoSource(resultBlock.modelData.away.logo) !== ""
-                        source: root.approvedLogoSource(resultBlock.modelData.away.logo)
+                        visible: root.cachedLogoSource(resultBlock.modelData.away.logo) !== ""
+                        source: root.cachedLogoSource(resultBlock.modelData.away.logo)
                         fillMode: Image.PreserveAspectFit
                         mipmap: true
                         cache: true
@@ -1592,8 +1639,8 @@ Panel {
                   anchors.verticalCenter: parent.verticalCenter
                   width: Style.font.title * 1.2
                   height: width
-                  visible: root.approvedLogoSource(modelData.logo) !== ""
-                  source: root.approvedLogoSource(modelData.logo)
+                  visible: root.cachedLogoSource(modelData.logo) !== ""
+                  source: root.cachedLogoSource(modelData.logo)
                   fillMode: Image.PreserveAspectFit
                   mipmap: true
                   cache: true

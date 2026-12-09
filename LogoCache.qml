@@ -43,6 +43,19 @@ Item {
     return cache.approvedHost(url) && (cache.panelOpen || allowWhileClosed)
   }
 
+  // Pure query for bindings: the local file already cached for this url, or
+  // "". It reads only sources/panelOpen and writes nothing, so a `visible:`
+  // or `source:` binding on it cannot re-enter itself. source() below is the
+  // fetching call: it enqueues, and a binding that read cache.queue while
+  // enqueue wrote it is exactly the loop the shell reported as "Binding loop
+  // detected for property visible".
+  function cached(url, allowWhileClosed) {
+    var text = String(url === undefined || url === null ? "" : url)
+    if (!cache.wouldRequest(text, allowWhileClosed === true)) return ""
+    return cache.sources[text] || ""
+  }
+
+  // Start a fetch. Call it from an event, never from a binding.
   function source(url, allowWhileClosed) {
     var text = String(url === undefined || url === null ? "" : url)
     if (!cache.wouldRequest(text, allowWhileClosed)) return ""
