@@ -160,7 +160,10 @@ class TestGoalBumpWiring(unittest.TestCase):
         self.assertIn("readonly property bool goalRow: root.goalLit", self.qml)
         self.assertIn("root.goalIds.indexOf(String(matchBlock.modelData.id)) !== -1",
                       self.qml)
-        self.assertIn("scale: root.goalMotion && goalRow ? root.goalScale : 1", self.qml)
+        self.assertIn("scale: root.goalMotion && root.barGoalLit ? root.goalScale : 1",
+                      self.qml)
+        self.assertIn("scale: root.goalMotion && rowScore.goalRow ? root.goalScale : 1",
+                      self.qml)
 
     def test_the_row_is_not_triggered_by_its_own_delegate(self):
         # Every payload rebuilds the delegates, so a per-row change handler or a
@@ -172,6 +175,70 @@ class TestGoalBumpWiring(unittest.TestCase):
         self.assertNotIn("root.goalIds =", row)
         self.assertNotIn("root.goalLit =", row)
 
+    def block(self, marker):
+        """The object that contains `marker`, from its declaration line to its brace."""
+        start = self.qml.index(marker)
+        brace = self.qml.rindex("{", 0, start)
+        line_start = self.qml.rindex("\n", 0, brace) + 1
+        depth = 0
+        for index in range(brace, len(self.qml)):
+            char = self.qml[index]
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    return self.qml[line_start:index + 1]
+        raise AssertionError("unbalanced block for %r" % marker)
+
+    def test_the_score_is_three_pieces_and_only_the_digits_scale(self):
+        """The split exists so the bump can grow the digits and nothing else.
+
+        Three pieces per surface, in the order home abbreviation, score line,
+        away abbreviation. The scale and its centre origin live on the digits;
+        the abbreviations carry no scale at all; and the rows have no spacing of
+        their own because the single spaces live inside the outer pieces, which
+        is what keeps the resting layout the old single Text's.
+        """
+        for surface, prefix in (("bar", "barScore"), ("panel", "rowScore")):
+            row = self.block("id: %s\n" % prefix)
+            self.assertIn("Row {", row, surface)
+            self.assertIn("spacing: 0", row, surface)
+            home = self.block("id: %sHome" % prefix)
+            digits = self.block("id: %sDigits" % prefix)
+            away = self.block("id: %sAway" % prefix)
+            # order on screen is the order in the file, which is the order the Row
+            # lays them out
+            self.assertLess(row.index(prefix + "Home"),
+                            row.index(prefix + "Digits"), surface)
+            self.assertLess(row.index(prefix + "Digits"),
+                            row.index(prefix + "Away"), surface)
+            self.assertIn("scale:", digits, surface)
+            self.assertIn("root.goalScale", digits, surface)
+            self.assertIn("transformOrigin: Item.Center", digits, surface)
+            self.assertNotIn("scale:", home, surface)
+            self.assertNotIn("scale:", away, surface)
+            # each piece renders one of the three strings, in the split
+            self.assertIn("root.scoreHome(", home, surface)
+            self.assertIn("root.scoreDigits(", digits, surface)
+            self.assertIn("root.scoreAway(", away, surface)
+
+    def test_the_three_pieces_are_the_old_string_split_around_its_spaces(self):
+        # Same fields, same concatenation, same side of the digits for the
+        # spaces: a change here changes what the number looks like at rest.
+        home = self.qml[self.qml.index("  function scoreHome(m) {"):]
+        home = home[:home.index("\n  }\n")]
+        self.assertIn('return m.home.abbr + " "', home)
+        digits = self.qml[self.qml.index("  function scoreDigits(m) {"):]
+        digits = digits[:digits.index("\n  }\n")]
+        self.assertIn('return m.home.score + "–" + m.away.score', digits)
+        away = self.qml[self.qml.index("  function scoreAway(m) {"):]
+        away = away[:away.index("\n  }\n")]
+        self.assertIn('return " " + m.away.abbr', away)
+        # and the old single-string helper is gone, so nothing can quietly go
+        # back to one Text
+        self.assertNotIn("function scoreText(", self.qml)
+
     def test_the_accent_is_derived_on_the_surface_the_number_sits_on(self):
         self.assertIn("readonly property color barGoalAccent: "
                       "ActiveMark.derive(Commons.Color.accent, barForeground, barSurface)",
@@ -180,9 +247,8 @@ class TestGoalBumpWiring(unittest.TestCase):
                       self.qml)
         self.assertIn("return selected ? ActiveMark.mix(root.panelCard, root.accent, 0.14) "
                       ": root.panelCard", self.qml)
-        self.assertIn("color: goalRow ? ActiveMark.derive(root.accent, root.foreground,",
-                      self.qml)
-        self.assertIn("root.rowSurface(selectedRow)) : root.foreground", self.qml)
+        self.assertIn("? ActiveMark.derive(root.accent, root.foreground,", self.qml)
+        self.assertIn("root.rowSurface(rowScore.selectedRow))", self.qml)
         # No literal colour anywhere in the goal-bump block.
         start = self.qml.index("  // -------------------------------------------------------------- goal bump")
         block = self.qml[start:self.qml.index("  // Team selection", start)]

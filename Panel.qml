@@ -364,9 +364,26 @@ Panel {
     return m.detail !== "" ? m.detail : "live"
   }
 
-  function scoreText(m) {
+  // The score is drawn in three pieces (home abbreviation, the score line, the
+  // away abbreviation) so the goal bump can scale the digits without moving or
+  // resizing the abbreviations. The spaces live inside the outer pieces, so the
+  // string, the order and the spacing are exactly the old single Text: a Text's
+  // implicitWidth counts a trailing or leading space, and the three widths add
+  // up to the one the old text had. The lines are the abbreviations and the
+  // score separately; nothing here changes how a score is written.
+  function scoreHome(m) {
+    if (!m) return ""
+    return m.home.abbr + " "
+  }
+
+  function scoreDigits(m) {
     if (!m) return "—"
-    return m.home.abbr + " " + m.home.score + "–" + m.away.score + " " + m.away.abbr
+    return m.home.score + "–" + m.away.score
+  }
+
+  function scoreAway(m) {
+    if (!m) return ""
+    return " " + m.away.abbr
   }
 
   function fmtDate(iso) {
@@ -857,24 +874,54 @@ Panel {
         cache: true
       }
 
-      Text {
+      // Three pieces, one row: the bump scales barScoreDigits only, so the
+      // abbreviations keep their size and the status label does not move. The
+      // spaces are inside the outer pieces, which is what keeps the resting
+      // layout identical to the old single Text (and keeps this Row's
+      // implicitWidth the same value barContent and the neighbours chain from).
+      Row {
         id: barScore
         anchors.verticalCenter: parent.verticalCenter
         x: barContent.stateW + barContent.gap
            + (barHomeLogo.visible ? barContent.logoW + barContent.gap : 0)
-        transformOrigin: Item.Center
-        text: root.barMatch ? root.scoreText(root.barMatch) : ""
-        textFormat: Text.PlainText
-        // While the bump is lit the number takes the derived accent; the rest of
-        // the time it keeps the colour the state already gives it.
-        color: root.barGoalLit ? root.barGoalAccent
-             : (root.hasLive ? root.barForeground : root.barDim)
-        // Scale, not layout: implicitWidth is untouched, so the neighbouring
-        // logos do not move.
-        scale: root.goalMotion && root.barGoalLit ? root.goalScale : 1
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.caption
-        font.bold: true
+        spacing: 0
+
+        Text {
+          id: barScoreHome
+          text: root.scoreHome(root.barMatch)
+          textFormat: Text.PlainText
+          color: root.barGoalLit ? root.barGoalAccent
+               : (root.hasLive ? root.barForeground : root.barDim)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          font.bold: true
+        }
+
+        Text {
+          id: barScoreDigits
+          text: root.barMatch ? root.scoreDigits(root.barMatch) : ""
+          textFormat: Text.PlainText
+          color: root.barGoalLit ? root.barGoalAccent
+               : (root.hasLive ? root.barForeground : root.barDim)
+          // Scale, not layout: implicitWidth is untouched, so the abbreviations,
+          // the logos and the status label stay where they are.
+          scale: root.goalMotion && root.barGoalLit ? root.goalScale : 1
+          transformOrigin: Item.Center
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          font.bold: true
+        }
+
+        Text {
+          id: barScoreAway
+          text: root.scoreAway(root.barMatch)
+          textFormat: Text.PlainText
+          color: root.barGoalLit ? root.barGoalAccent
+               : (root.hasLive ? root.barForeground : root.barDim)
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          font.bold: true
+        }
       }
 
       Image {
@@ -1149,7 +1196,11 @@ Panel {
                       mipmap: true
                       cache: true
                     }
-                    Text {
+                    // Three pieces, one row: the bump scales the digits only,
+                    // exactly as in the bar. The spaces are inside the outer
+                    // pieces, so the three widths add up to the one the old
+                    // single Text had and the Row stays where it was.
+                    Row {
                       id: rowScore
                       // The row's own backdrop: the card, plus the selection
                       // tint this row paints over it.
@@ -1161,15 +1212,48 @@ Panel {
                       readonly property bool goalRow: root.goalLit
                         && root.goalIds.indexOf(String(matchBlock.modelData.id)) !== -1
                       anchors.verticalCenter: parent.verticalCenter
-                      text: root.scoreText(matchBlock.modelData)
-                      textFormat: Text.PlainText
-                      color: goalRow ? ActiveMark.derive(root.accent, root.foreground,
-                                                        root.rowSurface(selectedRow)) : root.foreground
-                      scale: root.goalMotion && goalRow ? root.goalScale : 1
-                      transformOrigin: Item.Center
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.title
-                      font.bold: true
+                      spacing: 0
+
+                      Text {
+                        id: rowScoreHome
+                        text: root.scoreHome(matchBlock.modelData)
+                        textFormat: Text.PlainText
+                        color: rowScore.goalRow
+                          ? ActiveMark.derive(root.accent, root.foreground,
+                                              root.rowSurface(rowScore.selectedRow))
+                          : root.foreground
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.title
+                        font.bold: true
+                      }
+
+                      Text {
+                        id: rowScoreDigits
+                        text: root.scoreDigits(matchBlock.modelData)
+                        textFormat: Text.PlainText
+                        color: rowScore.goalRow
+                          ? ActiveMark.derive(root.accent, root.foreground,
+                                              root.rowSurface(rowScore.selectedRow))
+                          : root.foreground
+                        scale: root.goalMotion && rowScore.goalRow ? root.goalScale : 1
+                        transformOrigin: Item.Center
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.title
+                        font.bold: true
+                      }
+
+                      Text {
+                        id: rowScoreAway
+                        text: root.scoreAway(matchBlock.modelData)
+                        textFormat: Text.PlainText
+                        color: rowScore.goalRow
+                          ? ActiveMark.derive(root.accent, root.foreground,
+                                              root.rowSurface(rowScore.selectedRow))
+                          : root.foreground
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.title
+                        font.bold: true
+                      }
                     }
                     Image {
                       anchors.verticalCenter: parent.verticalCenter
