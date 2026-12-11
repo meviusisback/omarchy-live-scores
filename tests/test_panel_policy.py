@@ -28,7 +28,7 @@ class TestPanelFetchPolicy(unittest.TestCase):
         self.assertIn("function refresh() {\n    if (boardProc.running) return",
                       self.qml)
         # Bar state is assigned before the open/epoch gate in onBoardData.
-        bar = self.qml.index("root.liveMatches = data.live")
+        bar = self.qml.index("root.liveMatches = live")
         gate = self.qml.index("if (!root.opened || panelEpoch !== root.panelEpoch)")
         self.assertLess(bar, gate)
 

@@ -5,7 +5,7 @@
 **Live scores of your favorite teams in the Omarchy bar — logos, score and clock at a glance, the last result kept on the bar for about a day, or until you dismiss it, FlashScore-style stats, fixtures and news in the panel.**
 
 [![License: MIT](https://img.shields.io/github/license/meviusisback/omarchy-live-scores)](LICENSE)
-![Version](https://img.shields.io/badge/version-1.6.6-blue)
+![Version](https://img.shields.io/badge/version-1.6.7-blue)
 ![Linux](https://img.shields.io/badge/linux-supported-1793d1)
 
 ![Live Scores panel: a finished match with its full-time stats, the Full time block and the FT marker](preview.png)
@@ -19,7 +19,7 @@ Following your teams shouldn't mean keeping a browser tab open. Live Scores puts
 
 ## Features
 
-- **In the bar** — while a favorite is playing: team logos, score and clock (`INT 2–1 FIO 67'`, `LAL 98–101 BOS Q3 5:23`). The score **pulses** when it changes, in any sport.
+- **In the bar** — while a favorite is playing: team logos, score and clock (`INT 2–1 FIO 67'`, `LAL 98–101 BOS Q3 5:23`). On a goal the score **leans in and settles**, taking the theme accent for a moment, in the bar and in the panel row for that match; the movement is off when the shell's own animations are off, or with `goalBumpEnabled` set to `false` (the accent still marks the change).
 - **Readable on any bar** — the bar glyphs, the clock and the finished `FT` are drawn in the bar's own ink (`barForeground`), and the live mark keeps the theme's red only where that red holds 4.5:1 against the bar surface; where it does not, the mark is the bar ink. A light or clear bar no longer swallows the score. The panel keeps the theme's own text colour, because it sits on its own surface.
 - **Result stays on the bar** — when no match is live, the most recent final stays visible with a ✓ and `FT` / `Final` in the dim colour until about a day after kick-off (the window is kick-off + an estimated match length + 24 h), so an evening game is still there the next morning. The panel opens on it with its full stats. **Right-click the result to dismiss it** when you have seen enough.
 - **Live tab** — score with logos, FlashScore-style stats per sport (soccer: possession, shots, corners, cards; basketball: field goals, rebounds, assists, turnovers; hockey: shots, power play, faceoffs), scoring timeline, and textual play-by-play in English, as provided by ESPN. Lineups follow the sport: **11 starters per side** in soccer, the **starting five with their points** in basketball, and five of that side's forwards in hockey, in the order ESPN lists them (it marks no starters there). Works the same for a finished match.
@@ -63,6 +63,7 @@ Your favorite teams are edited in the panel's Teams tab; every setting is stored
 | `favoriteTeams` | `inter,milan,juventus,napoli,roma` (or ESPN ids: `103,118`) |
 | `leagues` | `soccer/ita.1,soccer/eng.1,…,basketball/nba,hockey/nhl` |
 | `refreshIntervalSec` | `90` (30–600) |
+| `goalBumpEnabled` | `true` — the goal animation: the score leans in and takes the accent on a goal. `false` keeps the accent and drops the movement |
 | `dismissedResults` | ESPN event ids you dismissed with a right click, e.g. `401875019`; the widget keeps the last 20, clear it to show them again (an evicted one can reappear) |
 
 Search covers every team in the leagues above: all of Serie A, 30 NBA, 32 NHL, national teams and more.
