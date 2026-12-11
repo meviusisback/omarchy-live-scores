@@ -21,9 +21,27 @@ What is pinned here is the shape that makes the bump safe and honest:
 """
 import json
 import os
+import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+QUICKSHELL = shutil.which("quickshell")
+
+
+def contrast_on_screen(colour, surface):
+    """WCAG contrast, written here so the module is not judged by itself."""
+    def luminance(rgb):
+        values = []
+        for value in rgb:
+            channel = value / 255.0
+            values.append(channel / 12.92 if channel <= 0.03928
+                          else ((channel + 0.055) / 1.055) ** 2.4)
+        return 0.2126 * values[0] + 0.7152 * values[1] + 0.0722 * values[2]
+    la, lb = luminance(colour), luminance(surface)
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
 
 
 def read(name):
@@ -153,7 +171,10 @@ class TestGoalBumpWiring(unittest.TestCase):
         self.assertIn("property bool goalLit: false", self.qml)
         # Bar number: accent while lit, scale from the shared timeline, gated on
         # the reduced-motion flag.
-        self.assertIn("color: root.barGoalLit ? root.barGoalAccent", self.qml)
+        # one colour property per surface, read by all three pieces
+        self.assertIn("readonly property color scoreColour: root.barGoalLit "
+                      "? root.barGoalAccent", self.qml)
+        self.assertEqual(self.qml.count("color: barScore.scoreColour"), 3)
         self.assertIn("scale: root.goalMotion && root.barGoalLit ? root.goalScale : 1",
                       self.qml)
         # Panel row: same two reads, for the ids whose score changed.
@@ -245,10 +266,19 @@ class TestGoalBumpWiring(unittest.TestCase):
                       self.qml)
         self.assertIn("readonly property color panelCard: Commons.Color.popups.background",
                       self.qml)
-        self.assertIn("return selected ? ActiveMark.mix(root.panelCard, root.accent, 0.14) "
-                      ": root.panelCard", self.qml)
+        # the rounded-down blend lives in MarkStates.rowSurface(), so the colour
+        # is derived against the surface the compositor paints, not the ideal mix
+        self.assertIn("return selected\n"
+                      "      ? MarkStates.rowSurface(root.panelCard, root.accent, 0.14)",
+                      self.qml)
+        self.assertIn("readonly property color scoreColour: goalRow", self.qml)
         self.assertIn("? ActiveMark.derive(root.accent, root.foreground,", self.qml)
-        self.assertIn("root.rowSurface(rowScore.selectedRow))", self.qml)
+        self.assertIn("root.rowSurface(selectedRow))", self.qml)
+        self.assertIn("color: rowScore.scoreColour", self.qml)
+        self.assertEqual(self.qml.count("color: rowScore.scoreColour"), 3)
+        # the derivation happens once per surface, not once per Text
+        self.assertEqual(self.qml.count("ActiveMark.derive(root.accent, "
+                                        "root.foreground,"), 1)
         # No literal colour anywhere in the goal-bump block.
         start = self.qml.index("  // -------------------------------------------------------------- goal bump")
         block = self.qml[start:self.qml.index("  // Team selection", start)]
@@ -289,3 +319,118 @@ class TestGoalBumpWiring(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(QUICKSHELL, "quickshell is not installed")
+class TestRowSurfaceOnScreen(unittest.TestCase):
+    """The row accent against the surface the compositor actually paints.
+
+    The float mix of card and accent is #d2def5 on Catppuccin Latte, but the
+    screen is 8-bit and the blend rounds down to #d1ddf4. Deriving against the
+    ideal mix stopped one step early (#305dbd, 4.49:1) and shipped a colour
+    under the floor for the whole accent window. This runs the real
+    MarkStates.rowSurface() and ActiveMark.derive() and checks the colour they
+    pick against the measured 8-bit surfaces, using an independent WCAG
+    implementation here.
+    """
+
+    LATTE_CARD = (239, 241, 245)       # #eff1f5, popups.background
+    LATTE_ACCENT = (30, 102, 245)      # #1e66f5
+    LATTE_INK = (76, 79, 105)          # #4c4f69
+    LATTE_ROW_ON_SCREEN = (209, 221, 244)   # #d1ddf4, measured on the panel
+    TOKYO_CARD = (26, 27, 38)          # #1a1b26
+    TOKYO_ACCENT = (122, 162, 247)     # #7aa2f7
+    TOKYO_INK = (169, 177, 214)        # #a9b1d6
+    TOKYO_ROW_ON_SCREEN = (39, 46, 68)      # #272e44, measured on the panel
+
+    @classmethod
+    def setUpClass(cls):
+        harness_source = r'''
+import QtQuick
+import Quickshell
+import "ActiveMark.js" as ActiveMark
+import "MarkStates.js" as MarkStates
+Scope {
+  id: root
+  property color latteCard: "#eff1f5"
+  property color latteAccent: "#1e66f5"
+  property color latteInk: "#4c4f69"
+  property color tokyoCard: "#1a1b26"
+  property color tokyoAccent: "#7aa2f7"
+  property color tokyoInk: "#a9b1d6"
+  property color translucentCard: Qt.rgba(0.937, 0.945, 0.961, 0.6)
+  Timer { interval: 500; running: true; repeat: false; onTriggered: Qt.quit() }
+  Component.onCompleted: {
+    function say(tag, value) { console.log("ROW " + tag + " " + value) }
+    var latte = MarkStates.rowSurface(root.latteCard, root.latteAccent, 0.14)
+    var tokyo = MarkStates.rowSurface(root.tokyoCard, root.tokyoAccent, 0.14)
+    say("LATTE_SURFACE", latte.toString())
+    say("TOKYO_SURFACE", tokyo.toString())
+    say("LATTE_COLOUR", ActiveMark.derive(root.latteAccent, root.latteInk, latte).toString())
+    say("TOKYO_COLOUR", ActiveMark.derive(root.tokyoAccent, root.tokyoInk, tokyo).toString())
+    say("LATTE_ON_SCREEN", ActiveMark.contrastRatio(
+      ActiveMark.derive(root.latteAccent, root.latteInk, latte), "#d1ddf4").toFixed(4))
+    say("TOKYO_ON_SCREEN", ActiveMark.contrastRatio(
+      ActiveMark.derive(root.tokyoAccent, root.tokyoInk, tokyo), "#272e44").toFixed(4))
+    say("LATTE_FLOAT_MIX", ActiveMark.mix(root.latteCard, root.latteAccent, 0.14).toString())
+    say("TRANSLUCENT_SURFACE", MarkStates.rowSurface(root.translucentCard, root.latteAccent, 0.14).toString())
+    say("TRANSLUCENT_COLOUR", ActiveMark.derive(root.latteAccent, root.latteInk,
+      MarkStates.rowSurface(root.translucentCard, root.latteAccent, 0.14)).toString())
+  }
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("ActiveMark.js", "MarkStates.js"):
+                shutil.copy2(os.path.join(ROOT, name), os.path.join(tmp, name))
+            with open(os.path.join(tmp, "harness.qml"), "w", encoding="utf-8") as fh:
+                fh.write(harness_source)
+            env = dict(os.environ)
+            env["QT_QPA_PLATFORM"] = "offscreen"
+            env.pop("WAYLAND_DISPLAY", None)
+            proc = subprocess.Popen(
+                [QUICKSHELL, "-p", "harness.qml"], cwd=tmp, env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            try:
+                output, _ = proc.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                output, _ = proc.communicate()
+        cls.checks = {}
+        for line in output.splitlines():
+            match = re.search(r"ROW ([A-Z_]+) (\S+)$", line)
+            if match:
+                cls.checks[match.group(1)] = match.group(2)
+
+    def rgb(self, tag):
+        text = self.checks[tag].lstrip("#")
+        return tuple(int(text[i:i + 2], 16) for i in (0, 2, 4))
+
+    def test_the_surface_is_never_brighter_than_the_float_mix(self):
+        # one 8-bit level down on every channel: at most the mix, and on Latte
+        # at or below the surface the screen really shows
+        latte = self.rgb("LATTE_SURFACE")
+        mixed = self.rgb("LATTE_FLOAT_MIX")
+        for got, want in zip(latte, mixed):
+            self.assertLessEqual(got, want)
+        for got, want in zip(latte, self.LATTE_ROW_ON_SCREEN):
+            self.assertLessEqual(got, want)
+
+    def test_the_latte_row_accent_clears_the_floor_on_the_real_surface(self):
+        colour = self.rgb("LATTE_COLOUR")
+        real = self.LATTE_ROW_ON_SCREEN
+        self.assertEqual(colour, (51, 92, 182),
+                         "Latte owes the row #335cb6, the step above #305dbd")
+        self.assertGreaterEqual(contrast_on_screen(colour, real), 4.5,
+                                "row accent must clear 4.5:1 on the composited row")
+
+    def test_the_tokyo_row_accent_still_clears_the_floor(self):
+        for got, want in zip(self.rgb("TOKYO_SURFACE"), self.TOKYO_ROW_ON_SCREEN):
+            self.assertLessEqual(got, want)
+        self.assertEqual(self.rgb("TOKYO_COLOUR"), self.TOKYO_ACCENT)
+        self.assertGreaterEqual(contrast_on_screen(self.rgb("TOKYO_COLOUR"),
+                                                   self.TOKYO_ROW_ON_SCREEN), 4.5)
+
+    def test_a_translucent_card_has_no_named_surface(self):
+        # the surface keeps its alpha, so derive() falls back to the ink
+        self.assertTrue(self.checks["TRANSLUCENT_SURFACE"].startswith("#"))
+        self.assertEqual(self.rgb("TRANSLUCENT_COLOUR"), self.LATTE_INK)

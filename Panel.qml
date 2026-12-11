@@ -59,11 +59,15 @@ Panel {
   // goal accent is derived per row against the backdrop that row really has.
   readonly property color panelCard: Commons.Color.popups.background
   function rowSurface(selected) {
-    // 14% of the accent over the opaque card is exactly this mix: the row paints
+    // 14% of the accent over the opaque card is the row's surface: the row paints
     // Qt.rgba(accent…, 0.14), and compositing that over an opaque card is a
-    // linear blend. An alpha below 1 (a translucent popups.background in the
-    // theme) cannot be named, and ActiveMark.derive falls back to the ink for it.
-    return selected ? ActiveMark.mix(root.panelCard, root.accent, 0.14) : root.panelCard
+    // linear blend. MarkStates.rowSurface() rounds the blend down one 8-bit
+    // level, because that is what the compositor paints (the float mix #d2def5
+    // is #d1ddf4 on screen), so the accent clears the floor on the surface that
+    // is really there and not on the ideal one.
+    return selected
+      ? MarkStates.rowSurface(root.panelCard, root.accent, 0.14)
+      : root.panelCard
   }
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
@@ -881,6 +885,11 @@ Panel {
       // implicitWidth the same value barContent and the neighbours chain from).
       Row {
         id: barScore
+        // While the bump is lit the whole score takes the derived accent; the
+        // rest of the time it keeps the colour the state already gives it. One
+        // property, three pieces: the ternaries are not repeated per Text.
+        readonly property color scoreColour: root.barGoalLit ? root.barGoalAccent
+          : (root.hasLive ? root.barForeground : root.barDim)
         anchors.verticalCenter: parent.verticalCenter
         x: barContent.stateW + barContent.gap
            + (barHomeLogo.visible ? barContent.logoW + barContent.gap : 0)
@@ -890,8 +899,7 @@ Panel {
           id: barScoreHome
           text: root.scoreHome(root.barMatch)
           textFormat: Text.PlainText
-          color: root.barGoalLit ? root.barGoalAccent
-               : (root.hasLive ? root.barForeground : root.barDim)
+          color: barScore.scoreColour
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
           font.bold: true
@@ -901,8 +909,7 @@ Panel {
           id: barScoreDigits
           text: root.barMatch ? root.scoreDigits(root.barMatch) : ""
           textFormat: Text.PlainText
-          color: root.barGoalLit ? root.barGoalAccent
-               : (root.hasLive ? root.barForeground : root.barDim)
+          color: barScore.scoreColour
           // Scale, not layout: implicitWidth is untouched, so the abbreviations,
           // the logos and the status label stay where they are.
           scale: root.goalMotion && root.barGoalLit ? root.goalScale : 1
@@ -916,8 +923,7 @@ Panel {
           id: barScoreAway
           text: root.scoreAway(root.barMatch)
           textFormat: Text.PlainText
-          color: root.barGoalLit ? root.barGoalAccent
-               : (root.hasLive ? root.barForeground : root.barDim)
+          color: barScore.scoreColour
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
           font.bold: true
@@ -1211,6 +1217,12 @@ Panel {
                       // window, so the row stays at rest.
                       readonly property bool goalRow: root.goalLit
                         && root.goalIds.indexOf(String(matchBlock.modelData.id)) !== -1
+                      // The lit colour, derived once per row against the surface
+                      // the digits really sit on, and read by all three pieces.
+                      readonly property color scoreColour: goalRow
+                        ? ActiveMark.derive(root.accent, root.foreground,
+                                            root.rowSurface(selectedRow))
+                        : root.foreground
                       anchors.verticalCenter: parent.verticalCenter
                       spacing: 0
 
@@ -1218,10 +1230,7 @@ Panel {
                         id: rowScoreHome
                         text: root.scoreHome(matchBlock.modelData)
                         textFormat: Text.PlainText
-                        color: rowScore.goalRow
-                          ? ActiveMark.derive(root.accent, root.foreground,
-                                              root.rowSurface(rowScore.selectedRow))
-                          : root.foreground
+                        color: rowScore.scoreColour
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.title
                         font.bold: true
@@ -1231,10 +1240,7 @@ Panel {
                         id: rowScoreDigits
                         text: root.scoreDigits(matchBlock.modelData)
                         textFormat: Text.PlainText
-                        color: rowScore.goalRow
-                          ? ActiveMark.derive(root.accent, root.foreground,
-                                              root.rowSurface(rowScore.selectedRow))
-                          : root.foreground
+                        color: rowScore.scoreColour
                         scale: root.goalMotion && rowScore.goalRow ? root.goalScale : 1
                         transformOrigin: Item.Center
                         font.family: root.fontFamily
@@ -1246,10 +1252,7 @@ Panel {
                         id: rowScoreAway
                         text: root.scoreAway(matchBlock.modelData)
                         textFormat: Text.PlainText
-                        color: rowScore.goalRow
-                          ? ActiveMark.derive(root.accent, root.foreground,
-                                              root.rowSurface(rowScore.selectedRow))
-                          : root.foreground
+                        color: rowScore.scoreColour
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.title
                         font.bold: true
