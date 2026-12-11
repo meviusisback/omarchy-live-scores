@@ -48,6 +48,27 @@ Panel {
   readonly property color foreground: Commons.Color.foreground
   readonly property color dim: Qt.darker(foreground, 1.5)
   readonly property color accent: Commons.Color.accent
+  // The goal bump's accent on the bar: the theme accent, walked toward the bar
+  // ink until it holds the same 4.5:1 floor on the bar surface the slot is drawn
+  // on -- the same derivation as barUrgent, and the same fall-back to the ink
+  // when the bar has no nameable surface. No literal colour, and nothing mixed
+  // from a screen capture.
+  readonly property color barGoalAccent: ActiveMark.derive(Commons.Color.accent, barForeground, barSurface)
+  // The panel card the rows are drawn on. A row is not on that card alone: the
+  // selected row paints 14% accent over it (see the row Rectangle below), so the
+  // goal accent is derived per row against the backdrop that row really has.
+  readonly property color panelCard: Commons.Color.popups.background
+  function rowSurface(selected) {
+    // 14% of the accent over the opaque card is the row's surface: the row paints
+    // Qt.rgba(accent…, 0.14), and compositing that over an opaque card is a
+    // linear blend. MarkStates.rowSurface() rounds the blend down one 8-bit
+    // level, because that is what the compositor paints (the float mix #d2def5
+    // is #d1ddf4 on screen), so the accent clears the floor on the surface that
+    // is really there and not on the ideal one.
+    return selected
+      ? MarkStates.rowSurface(root.panelCard, root.accent, 0.14)
+      : root.panelCard
+  }
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
   // ----------------------------------------------------------- fetch guards
@@ -132,6 +153,18 @@ Panel {
       .slice(-20)
   }
   readonly property var dismissedIds: parseDismissedIds(dismissedSetting)
+  // The goal bump. `goalBumpEnabled` is the manifest switch for reduced motion;
+  // the shell's own animations switch is honoured too, so a machine that turned
+  // animations off with `omarchy toggle animations` does not get a bounce the
+  // rest of the shell has stopped drawing. Nothing new is installed or read:
+  // Style.reduceMotion is the shell's own flag (Commons/Style.qml), fed by
+  // `hyprctl getoption animations:enabled`.
+  readonly property bool goalBumpWanted: {
+    var v = setting("goalBumpEnabled", true)
+    if (typeof v === "string") return v !== "false" && v !== "0" && v !== ""
+    return v === true || Number(v) === 1
+  }
+  readonly property bool goalMotion: root.goalBumpWanted && !Style.reduceMotion
 
   // --------------------------------------------------------------------- data
   property var liveMatches: []
@@ -161,18 +194,108 @@ Panel {
   property var summaryLineups: []
   property var summaryCommentary: []
   property bool summaryLoading: false
-  property bool scoreArmed: false
 
   // Team search (Teams tab): type to filter in real time.
   property string searchText: ""
 
-  readonly property string scoreKey: root.firstLive
-    ? (root.firstLive.id + "|" + root.firstLive.home.score + ":" + root.firstLive.away.score) : ""
+  // -------------------------------------------------------------- goal bump
+  // One effect on one timeline, carried to every surface that shows the score:
+  // the bar number and the panel row for the match whose score changed. Both
+  // read `goalScale` and the accent window; neither owns an animation of its
+  // own, which matters because the panel rows are Repeater delegates over a
+  // fresh array: every payload rebuilds them, so a row that owned its pulse
+  // would either start one on every refresh or lose it. Reading the shared
+  // timeline, a row rebuilt mid-bump joins the bump already in progress.
+  //
+  // The bump starts from one place only: startGoalBump(), called by onBoardData
+  // when a payload lands. Nothing here is a binding that writes what it reads --
+  // `goalScale` is written by the animators below, `goalLit`/`barGoalLit` by
+  // startGoalBump() and its timer -- so it cannot re-trigger itself, the shape of
+  // the binding loop this plugin already fixed.
+  property real goalScale: 1
+  property bool goalLit: false
+  property bool barGoalLit: false
+  // Ids whose score changed in the payload being applied, and the last score
+  // line seen per id. Only the ten rows the lists draw are remembered, so the
+  // memory is bounded like the rendering; an id with no previous line is a match
+  // that started, not a goal.
+  property var goalIds: []
+  property var seenScores: ({})
+  property string seenBarKey: ""
+  readonly property int goalBumpInMs: 220
+  readonly property int goalBumpSettleMs: 320
+  readonly property int goalBumpRestMs: 360
+  readonly property int goalBumpMs: root.goalBumpInMs + root.goalBumpSettleMs + root.goalBumpRestMs
 
-  onScoreKeyChanged: {
-    // The first round only arms: no animation at startup.
-    if (!root.scoreArmed) return
-    if (root.scoreKey !== "") goalPulse.restart()
+  function scorePair(m) {
+    if (!m || !m.home || !m.away) return ""
+    return String(m.home.score) + ":" + String(m.away.score)
+  }
+
+  // What the bar slot shows: the match and its score line.
+  function barKeyOf(m) {
+    if (!m || !m.id) return ""
+    return String(m.id) + "|" + root.scorePair(m)
+  }
+
+  // Apply a payload to the bump's memory and report what changed against the
+  // previous one. Called once per payload, before the new lists land, so the
+  // caller starts the bump after them and the bar and rows already show the new
+  // number. An unchanged score in a fresh array reports nothing.
+  function noteGoalChange(live) {
+    var seen = root.seenScores || ({})
+    var next = ({})
+    var ids = []
+    var limit = Math.min(live ? live.length : 0, 10)
+    for (var i = 0; i < limit; i++) {
+      var m = live[i]
+      if (!m || !m.id) continue
+      var id = String(m.id)
+      var pair = root.scorePair(m)
+      next[id] = pair
+      if (seen[id] !== undefined && seen[id] !== pair) ids.push(id)
+    }
+    root.seenScores = next
+    var key = live && live.length > 0 ? root.barKeyOf(live[0]) : ""
+    var barChanged = root.seenBarKey !== "" && key !== "" && key !== root.seenBarKey
+    root.seenBarKey = key
+    return { ids: ids, bar: barChanged }
+  }
+
+  function startGoalBump(ids, barChanged) {
+    root.goalIds = ids
+    root.barGoalLit = barChanged
+    root.goalLit = true
+    goalBumpTimer.restart()
+    // Reduced motion: the accent still marks the change for the same window,
+    // the number does not move. The scale is parked at rest so a half-run value
+    // from an interrupted bump cannot leak through.
+    if (root.goalMotion) goalBump.restart()
+    else root.goalScale = 1
+  }
+
+  // 1 -> 1.45 -> 0.97 -> 1 in 900 ms, about twice the old 180 + 280 ms. The
+  // peak is past the old 1.35 and the settle passes slightly below rest before
+  // returning: it leans in and settles instead of twitching. NumberAnimation,
+  // not ScaleAnimator: ScaleAnimator animates its target's `scale` and takes no
+  // property name, and this timeline lives on root as a plain real so both
+  // surfaces can bind to it (a ScaleAnimator writes on the render thread, where
+  // a binding would never see the value).
+  SequentialAnimation {
+    id: goalBump
+    NumberAnimation { target: root; property: "goalScale"; from: 1; to: 1.45; duration: root.goalBumpInMs; easing.type: Easing.OutCubic }
+    NumberAnimation { target: root; property: "goalScale"; from: 1.45; to: 0.97; duration: root.goalBumpSettleMs; easing.type: Easing.InOutQuad }
+    NumberAnimation { target: root; property: "goalScale"; from: 0.97; to: 1; duration: root.goalBumpRestMs; easing.type: Easing.OutQuad }
+  }
+  // The accent window is the same length as the bump, so colour and motion end
+  // together, and it is the whole effect when motion is off.
+  Timer {
+    id: goalBumpTimer
+    interval: root.goalBumpMs
+    onTriggered: {
+      root.goalLit = false
+      root.barGoalLit = false
+    }
   }
 
   // Team selection (draft until you press Save).
@@ -245,9 +368,26 @@ Panel {
     return m.detail !== "" ? m.detail : "live"
   }
 
-  function scoreText(m) {
+  // The score is drawn in three pieces (home abbreviation, the score line, the
+  // away abbreviation) so the goal bump can scale the digits without moving or
+  // resizing the abbreviations. The spaces live inside the outer pieces, so the
+  // string, the order and the spacing are exactly the old single Text: a Text's
+  // implicitWidth counts a trailing or leading space, and the three widths add
+  // up to the one the old text had. The lines are the abbreviations and the
+  // score separately; nothing here changes how a score is written.
+  function scoreHome(m) {
+    if (!m) return ""
+    return m.home.abbr + " "
+  }
+
+  function scoreDigits(m) {
     if (!m) return "—"
-    return m.home.abbr + " " + m.home.score + "–" + m.away.score + " " + m.away.abbr
+    return m.home.score + "–" + m.away.score
+  }
+
+  function scoreAway(m) {
+    if (!m) return ""
+    return " " + m.away.abbr
   }
 
   function fmtDate(iso) {
@@ -463,13 +603,19 @@ Panel {
   function onBoardData(data, panelEpoch) {
     // Bar state: always. The 90 s board poll is the bar's tick and must not
     // depend on the panel being open.
-    root.liveMatches = data.live || []
-    root.liveTotal = Number(data.liveTotal !== undefined ? data.liveTotal : (data.live || []).length) || 0
+    var live = data.live || []
+    // Compare this payload with the previous one BEFORE it lands, and start the
+    // bump only after it: the bar and the rows must show the new number when the
+    // pulse hits them. A refresh whose scores did not change reports nothing and
+    // starts nothing.
+    var goal = root.noteGoalChange(live)
+    root.liveMatches = live
+    root.liveTotal = Number(data.liveTotal !== undefined ? data.liveTotal : live.length) || 0
     root.rawLastResult = data.lastResult || null
     root.lastResult = root.usableResult(root.rawLastResult)
     root.errorText = data.error || ""
     root.loading = false
-    if (!root.scoreArmed && !root.loading) root.scoreArmed = true
+    if (goal.ids.length > 0 || goal.bar) root.startGoalBump(goal.ids, goal.bar)
     // Panel-only state: only for the open epoch that started this request.
     // A completion that lands after close (or after a close/reopen) changes
     // nothing here; the panel refreshes from a new board result when opened.
@@ -732,18 +878,56 @@ Panel {
         cache: true
       }
 
-      Text {
+      // Three pieces, one row: the bump scales barScoreDigits only, so the
+      // abbreviations keep their size and the status label does not move. The
+      // spaces are inside the outer pieces, which is what keeps the resting
+      // layout identical to the old single Text (and keeps this Row's
+      // implicitWidth the same value barContent and the neighbours chain from).
+      Row {
         id: barScore
+        // While the bump is lit the whole score takes the derived accent; the
+        // rest of the time it keeps the colour the state already gives it. One
+        // property, three pieces: the ternaries are not repeated per Text.
+        readonly property color scoreColour: root.barGoalLit ? root.barGoalAccent
+          : (root.hasLive ? root.barForeground : root.barDim)
         anchors.verticalCenter: parent.verticalCenter
         x: barContent.stateW + barContent.gap
            + (barHomeLogo.visible ? barContent.logoW + barContent.gap : 0)
-        transformOrigin: Item.Center
-        text: root.barMatch ? root.scoreText(root.barMatch) : ""
-        textFormat: Text.PlainText
-        color: root.hasLive ? root.barForeground : root.barDim
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.caption
-        font.bold: true
+        spacing: 0
+
+        Text {
+          id: barScoreHome
+          text: root.scoreHome(root.barMatch)
+          textFormat: Text.PlainText
+          color: barScore.scoreColour
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          font.bold: true
+        }
+
+        Text {
+          id: barScoreDigits
+          text: root.barMatch ? root.scoreDigits(root.barMatch) : ""
+          textFormat: Text.PlainText
+          color: barScore.scoreColour
+          // Scale, not layout: implicitWidth is untouched, so the abbreviations,
+          // the logos and the status label stay where they are.
+          scale: root.goalMotion && root.barGoalLit ? root.goalScale : 1
+          transformOrigin: Item.Center
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          font.bold: true
+        }
+
+        Text {
+          id: barScoreAway
+          text: root.scoreAway(root.barMatch)
+          textFormat: Text.PlainText
+          color: barScore.scoreColour
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          font.bold: true
+        }
       }
 
       Image {
@@ -799,12 +983,6 @@ Panel {
       Component.onDestruction: if (root.bar && root.bar.unregisterClickTarget) root.bar.unregisterClickTarget(liveItem)
     }
 
-    // Goal animation: the score pulses when the result changes.
-    SequentialAnimation {
-      id: goalPulse
-      ScaleAnimator { target: barScore; from: 1; to: 1.35; duration: 180; easing.type: Easing.OutCubic }
-      ScaleAnimator { target: barScore; from: 1.35; to: 1; duration: 280; easing.type: Easing.InOutQuad }
-    }
   }
 
   // ------------------------------------------------------- bar: no live
@@ -1024,14 +1202,61 @@ Panel {
                       mipmap: true
                       cache: true
                     }
-                    Text {
+                    // Three pieces, one row: the bump scales the digits only,
+                    // exactly as in the bar. The spaces are inside the outer
+                    // pieces, so the three widths add up to the one the old
+                    // single Text had and the Row stays where it was.
+                    Row {
+                      id: rowScore
+                      // The row's own backdrop: the card, plus the selection
+                      // tint this row paints over it.
+                      readonly property bool selectedRow: !!root.selected && root.selected.id === matchBlock.modelData.id
+                      // Lit while the bump window is open and THIS match's score
+                      // is one of the ones that changed. A refresh with the same
+                      // scores leaves goalIds as it was and never opens the
+                      // window, so the row stays at rest.
+                      readonly property bool goalRow: root.goalLit
+                        && root.goalIds.indexOf(String(matchBlock.modelData.id)) !== -1
+                      // The lit colour, derived once per row against the surface
+                      // the digits really sit on, and read by all three pieces.
+                      readonly property color scoreColour: goalRow
+                        ? ActiveMark.derive(root.accent, root.foreground,
+                                            root.rowSurface(selectedRow))
+                        : root.foreground
                       anchors.verticalCenter: parent.verticalCenter
-                      text: root.scoreText(matchBlock.modelData)
-                      textFormat: Text.PlainText
-                      color: root.foreground
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.title
-                      font.bold: true
+                      spacing: 0
+
+                      Text {
+                        id: rowScoreHome
+                        text: root.scoreHome(matchBlock.modelData)
+                        textFormat: Text.PlainText
+                        color: rowScore.scoreColour
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.title
+                        font.bold: true
+                      }
+
+                      Text {
+                        id: rowScoreDigits
+                        text: root.scoreDigits(matchBlock.modelData)
+                        textFormat: Text.PlainText
+                        color: rowScore.scoreColour
+                        scale: root.goalMotion && rowScore.goalRow ? root.goalScale : 1
+                        transformOrigin: Item.Center
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.title
+                        font.bold: true
+                      }
+
+                      Text {
+                        id: rowScoreAway
+                        text: root.scoreAway(matchBlock.modelData)
+                        textFormat: Text.PlainText
+                        color: rowScore.scoreColour
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.title
+                        font.bold: true
+                      }
                     }
                     Image {
                       anchors.verticalCenter: parent.verticalCenter
