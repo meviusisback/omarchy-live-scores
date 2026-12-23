@@ -57,7 +57,7 @@ class TestManifest(unittest.TestCase):
         cls.schema = {entry["key"]: entry for entry in cls.widget["schema"]}
 
     def test_version_is_bumped_for_the_goal_bump(self):
-        self.assertEqual(self.manifest["version"], "1.6.7")
+        self.assertEqual(self.manifest["version"], "1.6.8")
 
     def test_goal_bump_is_a_boolean_schema_field_on_by_default(self):
         # The shell's schema accepts boolean (first-party bar widgets use it),
