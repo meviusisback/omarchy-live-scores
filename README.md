@@ -15,7 +15,7 @@
 
 ## Why
 
-Following your teams shouldn't mean keeping a browser tab open. Live Scores puts the current score in the bar — logos, score and clock at a glance, pulsing when a goal goes in — and the full match story one click away in the panel: stats, timeline, lineups or starters, commentary, upcoming fixtures, results and news. When nothing is live but a match just ended, the bar keeps that result for about a day with a ✓ and `FT` (soccer) or `Final` (basketball, hockey), so you never have to reopen a browser to check how it went. With neither, the bar quietly shows a ball ``; your favorite teams sit behind `4` and the Teams tab, and the other settings live in the widget's `shell.json` entry.
+Following your teams shouldn't mean keeping a browser tab open. Live Scores puts the current score in the bar — logos, score and clock at a glance; on a goal the digits lean in and settle and briefly take the theme accent, the movement off when the shell's animations are off or `goalBumpEnabled` is `false` (the accent still marks the change) — and the full match story one click away in the panel: stats, timeline, lineups or starters, commentary, upcoming fixtures, results and news. When nothing is live but a match just ended, the bar keeps that result for about a day with a ✓ and `FT` (soccer) or `Final` (basketball, hockey), so you never have to reopen a browser to check how it went. With neither, the bar quietly shows a ball ``; your favorite teams sit behind `4` and the Teams tab, and the other settings live in the widget's `shell.json` entry.
 
 ## Features
 
